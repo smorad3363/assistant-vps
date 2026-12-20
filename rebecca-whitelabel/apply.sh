@@ -464,6 +464,42 @@ for name, pairs in patches.items():
     p.write_text(s)
 print('Personal update catalog and stable-only updater applied.')
 PY
+# Regression check for personal update routing; no real network is used.
+cat > internal/app/system/personal_update_test.go <<'PERSONAL_TEST'
+package system
+
+import (
+ "context"
+ "fmt"
+ "net/http"
+ "net/http/httptest"
+ "testing"
+)
+func TestPersonalStableUpdateCatalog(t *testing.T) {
+ ctx := context.Background()
+ hits := 0
+ server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+  hits++
+  if r.URL.Path != "/smorad3363/assistant-vps/rebecca-whitelabel/rebecca-whitelabel/release.json" { t.Errorf("unexpected update URL: %s", r.URL.Path); http.NotFound(w,r); return }
+  fmt.Fprint(w, `{"schema":1,"version":"v1.12.0","revision":3,"published_at":"2026-12-16T23:33:17Z"}`)
+ }))
+ defer server.Close()
+ c := NewGitHubUpdateChecker()
+ c.RawBase = server.URL
+ c.HTTPClient = server.Client()
+ current := "v1.11.0"
+ s := c.Status(ctx,PanelUpdateRepo,&current,"latest")
+ if s.Error != "" || !s.Available || s.Target == nil || *s.Target != "v1.12.0" { t.Fatalf("unexpected status: %+v",s) }
+ catalog,err := c.Builds(ctx,PanelUpdateRepo)
+ if err != nil || len(catalog.Stable)!=1 || len(catalog.Dev)!=0 || catalog.Stable[0].Version!="v1.12.0" { t.Fatalf("unexpected catalog: %+v %v",catalog,err) }
+ if v,err := ResolveUpdateVersion(ctx,c,PanelUpdateRepo,"latest","","latest"); err!=nil || v!="v1.12.0" { t.Fatalf("unexpected latest target: %s %v",v,err) }
+ if _,err := ResolveUpdateVersion(ctx,c,PanelUpdateRepo,"dev","","latest"); err==nil { t.Fatal("dev update must be refused") }
+ if _,err := ResolveUpdateVersion(ctx,c,PanelUpdateRepo,"latest","v1.11.0","latest"); err==nil { t.Fatal("downgrade must be refused") }
+ if hits < 3 { t.Fatal("catalog was not used") }
+}
+PERSONAL_TEST
+gofmt -w internal/app/system/personal_update_test.go
+nice -n 10 go test ./internal/app/system -run '^TestPersonalStableUpdateCatalog$' -count=1
 # Source archive includes the modifications, not system configuration, credentials or build caches.
 tar -czf "$stage/corresponding-source.tar.gz" --exclude='./dashboard/node_modules' --exclude='./dashboard/build' --exclude='./dashboard/public/tutorial-content' --exclude='./dashboard/public/statics/corresponding-source.tar.gz' --exclude='./internal/gateway/static/dashboard/build' --exclude='./dist' .
 install -m 644 "$stage/corresponding-source.tar.gz" dashboard/public/statics/corresponding-source.tar.gz
