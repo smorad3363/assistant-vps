@@ -1,0 +1,45 @@
+name: Rebecca personal stable release catalog
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: rebecca-personal-release-catalog
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: rebecca-whitelabel
+      - name: Mirror official stable release metadata
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re, urllib.request
+          p=pathlib.Path("rebecca-whitelabel/release.json")
+          old=json.loads(p.read_text())
+          req=urllib.request.Request("https://api.github.com/repos/rebeccapanel/Rebecca/releases/latest",headers={"User-Agent":"rebecca-personal-catalog","Accept":"application/vnd.github+json"})
+          with urllib.request.urlopen(req,timeout=30) as f:
+              r=json.load(f)
+          assert not r["draft"] and not r["prerelease"]
+          tag=r["tag_name"]
+          assert re.fullmatch(r"v\d+\.\d+\.\d+",tag)
+          version=lambda s:tuple(map(int,s[1:].split(".")))
+          assert version(tag)>=version(old["version"]), "Downgrade refused"
+          a=next(a for a in r["assets"] if a["name"]=="rebecca-linux-amd64.tar.gz")
+          assert re.fullmatch(r"sha256:[a-f0-9]{64}",a.get("digest",""))
+          new=dict(old,version=tag,published_at=r["published_at"],asset=a["name"],sha256=a["digest"].split(":",1)[1])
+          if new!=old:
+              p.write_text(json.dumps(new,indent=2)+"\n")
+          PY
+      - name: Publish catalog only
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rebecca-whitelabel/release.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Sync Rebecca stable release catalog"
+          git push origin HEAD:rebecca-whitelabel
