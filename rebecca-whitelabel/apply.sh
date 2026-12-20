@@ -331,6 +331,86 @@ require(n==1,'Upstream Inter stylesheet anchor missing')
 p.write_text(s)
 print('Approved typography: 15px body/navigation, 13px small text, 16px base, 14px buttons; contrast tokens applied.')
 PY
+# Preserve the approved username behavior and Persian subscription status defaults.
+python3 - <<'PY'
+from pathlib import Path
+patches = {
+  "dashboard/src/components/UserDialog.tsx": [
+    [
+      "const [randomUsernameLoading, setRandomUsernameLoading] = useState(false);",
+      "const [randomUsernameLoading, setRandomUsernameLoading] = useState(false);\n\tconst generatedUsernameRef = useRef(false);"
+    ],
+    [
+      "if (defaults.generate_username && untouched(\"username\")) {",
+      "if (defaults.generate_username && untouched(\"username\") && !form.getFieldState(\"username\").isDirty) {"
+    ],
+    [
+      "form.setValue(\"username\", result, { shouldDirty: false });",
+      "generatedUsernameRef.current = true;\n\t\t\tform.setValue(\"username\", result, { shouldDirty: false, shouldValidate: true });\n\t\t\tconst input = document.getElementById(\"user-username\") as HTMLInputElement | null;\n\t\t\tif (input && document.activeElement === input) input.select();"
+    ],
+    [
+      "form.setValue(\"username\", result, { shouldDirty: true, shouldValidate: true });",
+      "generatedUsernameRef.current = !isEditing;\n\t\tform.setValue(\"username\", result, { shouldDirty: true, shouldValidate: true });"
+    ],
+    [
+      "{...form.register(\"username\")}",
+      "{...form.register(\"username\")}\n\t\t\t\t\t\tonFocus={(event) => {\n\t\t\t\t\t\t\tif (!isEditing && generatedUsernameRef.current) event.currentTarget.select();\n\t\t\t\t\t\t}}\n\t\t\t\t\t\tonClick={(event) => {\n\t\t\t\t\t\t\tif (!isEditing && generatedUsernameRef.current) event.currentTarget.select();\n\t\t\t\t\t\t}}\n\t\t\t\t\t\tonKeyDown={(event) => {\n\t\t\t\t\t\t\tif (!isEditing && generatedUsernameRef.current && !event.ctrlKey && !event.metaKey && !event.altKey && (event.key.length === 1 || event.key === \"Backspace\" || event.key === \"Delete\")) event.currentTarget.select();\n\t\t\t\t\t\t}}\n\t\t\t\t\t\tonBeforeInput={(event) => {\n\t\t\t\t\t\t\tif (!isEditing && generatedUsernameRef.current) event.currentTarget.select();\n\t\t\t\t\t\t}}\n\t\t\t\t\t\tonPaste={(event) => {\n\t\t\t\t\t\t\tif (!isEditing && generatedUsernameRef.current) event.currentTarget.select();\n\t\t\t\t\t\t}}\n\t\t\t\t\t\tonChange={(event) => {\n\t\t\t\t\t\t\tgeneratedUsernameRef.current = false;\n\t\t\t\t\t\t\tvoid form.register(\"username\").onChange(event);\n\t\t\t\t\t\t}}"
+    ]
+  ],
+  "dashboard/src/service/defaults.ts": [
+    [
+      "generate_username: false,",
+      "generate_username: true,"
+    ]
+  ],
+  "internal/app/defaults/defaults.go": [
+    [
+      "return Defaults{}, nil",
+      "return Defaults{Users: Users{GenerateUsername: true}}, nil"
+    ],
+    [
+      "var d Defaults",
+      "d := Defaults{Users: Users{GenerateUsername: true}}"
+    ]
+  ],
+  "internal/app/settings/placeholders.go": [
+    [
+      "\"Subscription expired\"",
+      "\"اشتراک منقضی شده\""
+    ],
+    [
+      "\"Traffic limit reached\"",
+      "\"حجم اشتراک تمام شده\""
+    ],
+    [
+      "\"Subscription disabled\"",
+      "\"اشتراک غیرفعال است\""
+    ]
+  ],
+  "internal/app/user/subscription.go": [
+    [
+      "\"Subscription expired\"",
+      "\"اشتراک منقضی شده\""
+    ],
+    [
+      "\"Traffic limit reached\"",
+      "\"حجم اشتراک تمام شده\""
+    ],
+    [
+      "\"Subscription disabled\"",
+      "\"اشتراک غیرفعال است\""
+    ]
+  ]
+}
+for name, pairs in patches.items():
+    p=Path(name); s=p.read_text()
+    for a,b in pairs:
+        expected = 3 if a == 'return Defaults{}, nil' else 1
+        if s.count(a) != expected: raise SystemExit('Upstream changed: '+name+'; anchor: '+a[:80])
+        s=s.replace(a,b)
+    p.write_text(s)
+print('Random username and Persian subscription status defaults applied.')
+PY
 # Source archive includes the modifications, not system configuration, credentials or build caches.
 tar -czf "$stage/corresponding-source.tar.gz" --exclude='./dashboard/node_modules' --exclude='./dashboard/build' --exclude='./dashboard/public/tutorial-content' --exclude='./dashboard/public/statics/corresponding-source.tar.gz' --exclude='./internal/gateway/static/dashboard/build' --exclude='./dist' .
 install -m 644 "$stage/corresponding-source.tar.gz" dashboard/public/statics/corresponding-source.tar.gz
