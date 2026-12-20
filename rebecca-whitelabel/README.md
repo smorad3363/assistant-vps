@@ -16,6 +16,10 @@ Options: `--prepare` builds and tests without deployment; `--status` checks the 
 
 Changes: neutral panel labels, generic server icon, favicon, disabled sponsor UI, localized labels, neutral subscription fallback, and a dedicated legal/source page in place of the promotional GitHub control. Technical names, commands, upstream documentation and copyright/license notices are retained. The source of the modified build is available through the legal notices page. This is not a license bypass or a premium-feature unlock.
 
+## Approved typography
+
+The installer also applies the tested Vazirmatn Variable v33.003 font (served locally, with pinned SHA-256 and OFL license), 15px general/navigation text, 13px small text, 16px base text, 14px ordinary buttons, Persian RTL line spacing and text contrast tokens for light and dark themes. Traffic-rate formatting is unchanged. The installer verifies the font and stylesheet in the isolated smoke test before deployment.
+
 Future releases are not pre-certified. A failed anchor, build, dependency or smoke check must be reviewed before adapting this script. Do not force deployment of an older binary over a newer release.
 
 The working files and version-specific backups are stored in `/opt/rebecca-whitelabel`, outside the installation directory. The working directory can grow with successive builds; keep the latest successful source/build and needed backups.
