@@ -41,7 +41,7 @@ exec 8>"$ROOT/update.lock"; flock -n 8 || { echo 'Another update is running.' >&
 WORK=$(mktemp -d "$ROOT/builds/update.XXXXXX")
 cleanup(){ rm -rf -- "$WORK"; }
 trap cleanup EXIT
-commit=$(curl -fsSL --retry 2 --max-time 25 -H 'Cache-Control: no-cache' "https://api.github.com/repos/$REPO/git/ref/heads/$BRANCH?ts=$(date +%s)" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')
+commit=$(curl -fsSL --retry 2 --max-time 25 -H 'Cache-Control: no-cache' "https://api.github.com/repos/$REPO/git/ref/heads/$BRANCH?ts=$(date +%s%N)" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')
 [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
 for f in release.json apply.sh install.sh; do
   curl -fsSL --retry 2 --max-time 30 "$RAW/$commit/$PREFIX/$f" -o "$WORK/$f"
@@ -124,7 +124,7 @@ case "${1:-help}" in
    action="$1"; shift
    case "$action" in script-*) action=update;; update-script|install-script) action=update;; esac
    t=$(mktemp); trap 'rm -f "$t"' EXIT
-   curl -fsSL --retry 2 --max-time 30 "$url" -o "$t"; bash -n "$t"
+   curl -fsSL --retry 2 --max-time 30 -H 'Cache-Control: no-cache' "$url?ts=$(date +%s%N)" -o "$t"; bash -n "$t"
    bash "$t" "$action" "$@";;
  help|-h|--help)
    echo 'Personalized panel: rebecca install | update | check'
