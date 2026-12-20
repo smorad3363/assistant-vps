@@ -41,7 +41,7 @@ exec 8>"$ROOT/update.lock"; flock -n 8 || { echo 'Another update is running.' >&
 WORK=$(mktemp -d "$ROOT/builds/update.XXXXXX")
 cleanup(){ rm -rf -- "$WORK"; }
 trap cleanup EXIT
-commit=$(curl -fsSL --retry 2 --max-time 25 "https://api.github.com/repos/$REPO/git/ref/heads/$BRANCH" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')
+commit=$(curl -fsSL --retry 2 --max-time 25 -H 'Cache-Control: no-cache' "https://api.github.com/repos/$REPO/git/ref/heads/$BRANCH?ts=$(date +%s)" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')
 [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
 for f in release.json apply.sh install.sh; do
   curl -fsSL --retry 2 --max-time 30 "$RAW/$commit/$PREFIX/$f" -o "$WORK/$f"
@@ -167,10 +167,15 @@ if [ "$MODE" = install ]; then
  # customized server is ever started. Initial admin/SSL prompts remain upstream.
  [ -t 0 ] || { echo 'Fresh installation requires an interactive terminal for admin/SSL setup.' >&2; exit 1; }
  (
+  set +u
   export REBECCA_SOURCE_ONLY=1 REBECCA_BINARY_SERVER_OVERRIDE="$candidate" REBECCA_BINARY_CLI_OVERRIDE="$WORK/official/rebecca-cli" REBECCA_BINARY_OVERRIDE_VERSION="$tag"
   source "$WORK/upstream.sh"
   follow_rebecca_logs(){ :; }
   install_rebecca_script(){ :; }
+  up_rebecca(){
+    printf '\nREBECCA_SPONSOR_MANIFEST_URL=disabled\nREBECCA_SPONSOR_CACHE_DIR=/var/lib/rebecca/sponsor-disabled\n' >> "$BASE/.env"
+    systemctl enable --now rebecca
+  }
   install_command --binary --database "$DATABASE" --version "$tag"
  )
  install_launcher
@@ -207,10 +212,9 @@ elif url.startswith(("mysql","mariadb")):
  u=urllib.parse.urlsplit(url)
  db=u.path.lstrip("/")
  assert db and re.fullmatch(r"[A-Za-z0-9_]+",db)
- e=dict(os.environ)
- e["MYSQL_PWD"]=urllib.parse.unquote(u.password or "")
- args=[shutil.which("mysqldump") or shutil.which("mariadb-dump") or "mysqldump","--single-transaction","--quick","--no-tablespaces","--routines","--events","--triggers","-h",u.hostname or "localhost","-P",str(u.port or 3306),"-u",urllib.parse.unquote(u.username or "root"),db]
- with open(os.path.join(backup,"database.sql"),"wb") as f: subprocess.run(args,env=e,stdout=f,check=True)
+ assert u.hostname in ("localhost","127.0.0.1","::1"), "Remote MySQL needs a separately configured backup; no deployment"
+ args=[shutil.which("mysqldump") or shutil.which("mariadb-dump") or "mysqldump","--single-transaction","--quick","--no-tablespaces","--routines","--events","--triggers","--protocol=socket",db]
+ with open(os.path.join(backup,"database.sql"),"wb") as f: subprocess.run(args,stdout=f,check=True)
  pathlib.Path(backup,"db-kind").write_text("mysql\n")
 else: raise SystemExit("Unsupported database URL; no deployment")
 PY
