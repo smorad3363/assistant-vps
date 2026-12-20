@@ -26,6 +26,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ "$(id -u)" = 0 ] || { echo "Run with sudo/root." >&2; exit 1; }
+export HOME="${HOME:-/root}"
+export GOPATH="${GOPATH:-$HOME/go}"
+export GOCACHE="${GOCACHE:-$HOME/.cache/go-build}"
 for x in python3 curl tar sha256sum flock systemctl; do command -v "$x" >/dev/null || { echo "Missing tool: $x" >&2; exit 1; }; done
 if [ -n "$TARGET" ] || [ -n "$REFERENCE" ]; then
   [ "$MODE" = prepare ] && [[ "$TARGET" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ -f "$REFERENCE" ] || { echo "Target preparation requires --prepare --target vX.Y.Z --reference OFFICIAL_SERVER" >&2; exit 1; }
