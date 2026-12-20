@@ -208,6 +208,129 @@ p.write_text('<!doctype html><html lang="en"><meta charset="utf-8"><title>Legal 
 Path('dashboard/public/statics/AGPL-3.0.txt').write_bytes(Path('LICENSE').read_bytes())
 print('Source patch OK; runtime identifiers and protocol definitions unchanged.')
 PY
+# Approved typography and contrast pass (Vazirmatn v33.003, local OFL font).
+# Pin the exact font used in the tested UI; verify both archive and extracted files.
+fontcache="$ROOT/tools/vazirmatn-v33.003.zip"
+fontsha=0a9afd41967e6f57096a56a181a23f81a2b999b62f1f2a4e4b26736580854fdb
+if ! printf '%s  %s\n' "$fontsha" "$fontcache" | sha256sum -c --status; then
+  curl -fLSs --retry 2 --max-time 120 'https://github.com/rastikerdar/vazirmatn/releases/download/v33.003/vazirmatn-v33.003.zip' -o "$fontcache.new"
+  printf '%s  %s\n' "$fontsha" "$fontcache.new" | sha256sum -c -
+  mv -f "$fontcache.new" "$fontcache"
+fi
+python3 - "$fontcache" <<'PY'
+from pathlib import Path
+import zipfile,re,hashlib,sys
+def require(condition,message):
+    if not condition: raise SystemExit(message)
+with zipfile.ZipFile(sys.argv[1]) as z:
+    font=z.read('fonts/webfonts/Vazirmatn[wght].woff2')
+    license=z.read('OFL.txt')
+    require(hashlib.sha256(font).hexdigest()=='4e3fa217d38fdafc1fea4414ceb58ca5e662cf0ab5fa735a8c8c20e8b42cad92','Font checksum mismatch')
+    require(hashlib.sha256(license).hexdigest()=='17e355067c8284f47743a1ee3b1ef7ff684ff0601eda357f9353b10b3016ab31','Font license checksum mismatch')
+    dest=Path('dashboard/public/statics/fonts')
+    dest.mkdir(parents=True,exist_ok=True)
+    (dest/'Vazirmatn-VF.woff2').write_bytes(font)
+    (dest/'Vazirmatn-OFL.txt').write_bytes(license)
+p=Path('dashboard/src/index.scss')
+s=p.read_text()
+pairs=[
+ ('--rb-font-stack: "Arad", "Inter", system-ui,','--rb-font-stack: "Vazirmatn", "Arad", system-ui,'),
+ ('--rb-panel-text-secondary: #b8b8b8;','--rb-panel-text-secondary: #d0d0d0;'),
+ ('--rb-panel-text-muted: #8a8a8a;','--rb-panel-text-muted: #a3a3a3;'),
+ ('--rb-panel-text-muted: #626d7a;','--rb-panel-text-muted: #586270;'),
+]
+for a,b in pairs:
+    require(a in s,'Upstream typography anchor missing: '+a)
+    s=s.replace(a,b)
+s += r'''
+
+/* Readability pass: shared text roles, local variable font, compact UI. */
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("/statics/fonts/Vazirmatn-VF.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+body {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.6;
+  font-synthesis: none;
+}
+
+:where(button, input, select, textarea) {
+  font-family: inherit;
+}
+
+/* Explicit roles; keep code, small numeric badges and chart labels compact. */
+:where(.text-xs, [class~="text-[12px]"]):not(.font-mono) {
+  font-size: 13px;
+}
+:where(.text-sm, [class~="text-[13px]"], [class~="text-[0.8125rem]"]):not(.font-mono) {
+  font-size: 15px;
+}
+:where([class~="text-[11px]"]):not(.font-mono) {
+  font-size: 13px;
+}
+:where(.text-panel-text-muted, .text-muted-foreground):is([class~="text-[9px]"], [class~="text-[10px]"], [class~="text-[11px]"]):not(.font-mono) {
+  font-size: 13px;
+}
+:where(.text-base):not(.font-mono) {
+  font-size: 16px;
+}
+:where(.font-thin, .font-extralight, .font-light, .font-normal):not(.font-mono) {
+  font-weight: 500;
+}
+:where(h1, h2, h3, h4, [role="heading"]):is(.font-bold, .font-extrabold, .font-black) {
+  font-weight: 600;
+}
+:where(.text-gray-400, .text-gray-500, .text-slate-400, .text-slate-500) {
+  color: var(--rb-panel-text-muted);
+}
+:where(.rb-theme-dark, .chakra-ui-dark) :where([class~="dark:text-gray-400"], [class~="dark:text-gray-500"], [class~="dark:text-slate-400"], [class~="dark:text-slate-500"]) {
+  color: var(--rb-panel-text-muted);
+}
+
+/* Persian/Arabic tracking and line spacing, without modifying alignment. */
+html[dir="rtl"] :where(.tracking-tight, .tracking-tighter, .tracking-wide, .tracking-wider, .tracking-widest, [class*="tracking-["]):not(.font-mono) {
+  letter-spacing: 0;
+}
+html[dir="rtl"] :where(.text-xs, .text-sm, [class~="text-[11px]"], [class~="text-[12px]"], [class~="text-[13px]"]):not(.leading-none, .font-mono, .truncate) {
+  line-height: 1.6;
+}
+html[dir="rtl"] :where(h1, h2, h3, h4, [role="heading"]) {
+  line-height: 1.4;
+  letter-spacing: 0;
+}
+
+
+/* Second readability pass: retain button dimensions and compact counters. */
+:where(button, [role="button"], [data-slot="button"]):is(.text-sm, [class~="text-[13px]"], [class~="text-[14px]"]) {
+  font-size: 14px;
+}
+:where(button, [role="button"], [data-slot="button"]):is(.text-xs, [class~="text-[11px]"], [class~="text-[12px]"]) {
+  font-size: 13px;
+}
+/* Sidebar links and section labels, without expanding row heights. */
+:where(aside, nav, [data-slot="sidebar"]) :is(a, button, [role="button"])[class~="text-[13px]"] {
+  font-size: 15px;
+}
+'''
+p.write_text(s)
+p=Path('dashboard/src/components/AppSidebar.tsx')
+s=p.read_text()
+require('text-[13px]' in s,'Upstream sidebar typography changed')
+s=s.replace('text-[13px]','text-[15px]').replace('text-[11px] font-bold tracking-wider','text-[13px] font-semibold tracking-wider')
+p.write_text(s)
+p=Path('dashboard/index.html')
+s=p.read_text()
+s,n=re.subn(r'\s*<link\s+rel="stylesheet"\s+href="https://fonts.googleapis.com/css2\?family=Inter:[^"]*"[^>]*?/?>','',s,count=1,flags=re.S)
+require(n==1,'Upstream Inter stylesheet anchor missing')
+p.write_text(s)
+print('Approved typography: 15px body/navigation, 13px small text, 16px base, 14px buttons; contrast tokens applied.')
+PY
 # Source archive includes the modifications, not system configuration, credentials or build caches.
 tar -czf "$stage/corresponding-source.tar.gz" --exclude='./dashboard/node_modules' --exclude='./dashboard/build' --exclude='./dashboard/public/tutorial-content' --exclude='./dashboard/public/statics/corresponding-source.tar.gz' --exclude='./internal/gateway/static/dashboard/build' --exclude='./dist' .
 install -m 644 "$stage/corresponding-source.tar.gz" dashboard/public/statics/corresponding-source.tar.gz
@@ -246,7 +369,20 @@ for i in $(seq 1 20); do
 done
 [ "$ok" = 1 ] || { tail -30 "$smoke/log"; exit 1; }
 curl -fsS "http://127.0.0.1:$smokeport/statics/locales/fa.json" | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["menu"]=="پنل مدیریت";assert all("Rebecca" not in v and "ربکا" not in v for v in d.values() if isinstance(v,str))'
-curl -fsS "http://127.0.0.1:$smokeport/statics/legal-notices.html" >/dev/null
+curl -fsS "http://127.0.0.1:$smokeport/statics/legal-notices.html" > "$smoke/legal.html"
+if grep -qiE 'rebecca|ربکا|ربیکا' "$smoke/legal.html"; then echo "Unexpected branding in legal landing page" >&2; exit 1; fi
+curl -fsS "http://127.0.0.1:$smokeport/statics/fonts/Vazirmatn-VF.woff2" -o "$smoke/font.woff2"
+printf '%s  %s\n' '4e3fa217d38fdafc1fea4414ceb58ca5e662cf0ab5fa735a8c8c20e8b42cad92' "$smoke/font.woff2" | sha256sum -c -
+python3 - "$smoke/index.html" "http://127.0.0.1:$smokeport" <<'PY'
+import re,sys,urllib.request
+from pathlib import Path
+paths=re.findall(r'href="([^"\s]+\.css)"',Path(sys.argv[1]).read_text())
+assert paths
+css='\n'.join(urllib.request.urlopen(sys.argv[2]+'/'+x.lstrip('/')).read().decode() for x in paths).lower()
+for v in ['vazirmatn-vf.woff2','#a3a3a3','#586270','#d0d0d0','font-size:15px','font-size:16px','font-size:13px']:
+    assert v in css,v
+print('Typography assets and CSS smoke check passed.')
+PY
 curl -fsSI "http://127.0.0.1:$smokeport/statics/corresponding-source.tar.gz" >/dev/null
 cleanup_smoke
 trap - EXIT
@@ -287,6 +423,8 @@ PY
 systemctl restart rebecca
 health '<title>Control panel</title>'
 curl -kfSs --max-time 5 --resolve "$HOST:$PORT:127.0.0.1" "https://$HOST:$PORT/statics/locales/fa.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["menu"]=="پنل مدیریت"'
+curl -kfSs --max-time 10 --resolve "$HOST:$PORT:127.0.0.1" "https://$HOST:$PORT/statics/fonts/Vazirmatn-VF.woff2" -o "$stage/live-font.woff2"
+printf '%s  %s\n' '4e3fa217d38fdafc1fea4414ceb58ca5e662cf0ab5fa735a8c8c20e8b42cad92' "$stage/live-font.woff2" | sha256sum -c -
 trap - ERR
 echo "Installed neutral UI on $tag. Backup: $backup"
 echo "Use Ctrl+F5 in the browser."
