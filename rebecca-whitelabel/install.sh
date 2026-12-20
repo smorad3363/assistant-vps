@@ -33,6 +33,10 @@ done
 [[ "$DATABASE" =~ ^(mysql|mariadb|sqlite)$ ]]
 [[ -z "$HOST" || "$HOST" =~ ^[A-Za-z0-9.-]+$ ]]
 [ "$(id -u)" = 0 ] || { echo 'Run as root.' >&2; exit 1; }
+# systemd transient units may not provide HOME; Go/npm need it.
+export HOME="${HOME:-/root}"
+export GOPATH="${GOPATH:-$HOME/go}"
+export GOCACHE="${GOCACHE:-$HOME/.cache/go-build}"
 [ "$(uname -m)" = x86_64 ] || { echo 'Only Linux amd64 is supported.' >&2; exit 1; }
 command -v curl >/dev/null && command -v python3 >/dev/null || { echo 'Install curl and python3 first.' >&2; exit 1; }
 mkdir -p "$ROOT"/{backups,builds,tools}
