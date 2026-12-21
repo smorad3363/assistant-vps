@@ -18,6 +18,7 @@ while [ "$#" -gt 0 ]; do
     --target) TARGET="$2"; shift 2 ;;
     --reference) REFERENCE="$2"; shift 2 ;;
     --status) MODE=status; shift ;;
+    --edition) MODE=edition; shift ;;
     --rollback) MODE=rollback; shift ;;
     --host) HOST="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
@@ -26,6 +27,55 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ "$(id -u)" = 0 ] || { echo "Run with sudo/root." >&2; exit 1; }
+
+# The official installer records asset_url="premium" for licensed builds.
+# Never infer the edition from the version tag or the presence of a license key.
+panel_edition() {
+  python3 - "$BASE" "$ROOT" <<'PYEDITION'
+import json, pathlib, sys, urllib.parse
+base, root = map(pathlib.Path, sys.argv[1:])
+meta = base / ".binary-release.json"
+if not meta.exists():
+    print("unknown" if (base / ".env").exists() or (base / "bin/rebecca-server").exists() else "none")
+    raise SystemExit
+try:
+    d = json.loads(meta.read_text())
+    source = d.get("asset_url", "")
+    if d.get("install_mode") != "binary":
+        print("unknown")
+    elif source == "premium":
+        print("premium")
+    elif isinstance(source, str):
+        u = urllib.parse.urlsplit(source)
+        official = (u.scheme == "https" and u.hostname == "github.com" and u.path.startswith("/rebeccapanel/Rebecca/releases/download/"))
+        local = source == "local-override" and (root / "customization-revision").is_file() and not pathlib.Path("/var/lib/rebecca/license-key").exists()
+        print("free" if official or local else "unknown")
+    else:
+        print("unknown")
+except (OSError, ValueError, TypeError):
+    print("unknown")
+PYEDITION
+}
+edition=$(panel_edition)
+if [ "$MODE" = edition ]; then
+  printf '%s\n' "$edition"
+  exit 0
+fi
+if [ "$edition" = premium ]; then
+  echo 'Premium installation detected. Licensed binaries, database and official launcher will remain untouched.'
+  if [ "$MODE" = status ]; then
+    systemctl is-active rebecca
+    echo 'Premium mode: public-source white-label rebuild is not applicable; cosmetic changes are not confirmed.'
+    exit 0
+  fi
+  echo 'Premium mode: refusing to replace licensed binaries with a public-source rebuild. Use the official Premium updater for upgrades.' >&2
+  exit 3
+fi
+if [ "$edition" = unknown ]; then
+  echo 'Unknown or unsupported installation edition; refusing any white-label changes.' >&2
+  exit 3
+fi
+
 export HOME="${HOME:-/root}"
 export GOPATH="${GOPATH:-$HOME/go}"
 export GOCACHE="${GOCACHE:-$HOME/.cache/go-build}"
@@ -63,6 +113,7 @@ if [ "$MODE" = status ]; then
   exit
 fi
 if [ "$MODE" = rollback ]; then
+  [ "$(panel_edition)" = free ] || { echo "Edition changed; rollback refused." >&2; exit 3; }
   backup=$(find "$ROOT/backups" -maxdepth 1 -type d -name "$tag-*" | sort | tail -1)
   [ -n "$backup" ] && [ -s "$backup/server" ] && [ -f "$backup/env" ] || { echo "No backup for installed release $tag." >&2; exit 1; }
   [ "$(cat "$backup/tag")" = "$tag" ] || exit 1
@@ -564,6 +615,7 @@ if [ "$MODE" = prepare ]; then
   exit
 fi
 # Never install if the panel changed during compilation.
+[ "$(panel_edition)" = free ] || { echo "Edition changed; deployment refused." >&2; exit 3; }
 [ "$(python3 -c 'import json;print(json.load(open("/opt/rebecca/.binary-release.json"))["tag"])')" = "$tag" ]
 [ "$(sha256sum "$BIN" | awk '{print $1}')" = "$initial" ] || { echo "Panel changed during compilation; run again." >&2; exit 1; }
 backup="$ROOT/backups/$tag-$(date -u +%Y%m%d%H%M%S)"
