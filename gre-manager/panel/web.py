@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import socket
 import ssl
+import threading
 from urllib.parse import parse_qs, urlsplit
 
 from .v2_access import AUTH_ROUTES
@@ -157,8 +158,45 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, result, extra=extra)
 
 
+class ManagementHTTPServer(ThreadingHTTPServer):
+    # Accept raw TCP in the main loop; negotiate TLS only in a bounded worker.
+    daemon_threads = True
+    block_on_close = False
+    request_queue_size = 128
+
+    def __init__(self, address, handler):
+        self.tls_context = None
+        self._slots = threading.BoundedSemaphore(64)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        conn = request
+        try:
+            if self.tls_context is not None:
+                conn = self.tls_context.wrap_socket(
+                    request, server_side=True, do_handshake_on_connect=False
+                )
+                conn.settimeout(8)
+                conn.do_handshake()
+            super().process_request_thread(conn, client_address)
+        except (OSError, ssl.SSLError):
+            self.shutdown_request(conn)
+        finally:
+            self._slots.release()
+
+
 def serve(config, backend, ready=None):
-    server = ThreadingHTTPServer((config["bind"], config["port"]), Handler)
+    server = ManagementHTTPServer((config["bind"], config["port"]), Handler)
     server.daemon_threads = True
     server.backend = backend
     server.secure = config.get("tls", True)
@@ -166,7 +204,7 @@ def serve(config, backend, ready=None):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(config["certificate"], config["key"])
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.tls_context = context
     elif config["bind"] not in ("127.0.0.1", "::1"):
         raise SystemExit("Unencrypted management is restricted to loopback.")
     if ready:
