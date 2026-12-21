@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "version": "2.0.0",
-  "revision": "0041c613f461323769e8a065c8ef7fe1455d687b",
+  "revision": "04bca81bfc316bbf9577111738cf3ed45d340555",
   "files": {
     "gremgr-certificate.service": "ecaad1b0a845d02eda7dc0072d5fb9bbbdea4b874047e6c4401f5c441cec37b5",
     "gremgr-certificate.timer": "717a6d83996fdf54d8485b597bdfe339d6fff823feec19b1337ab400b70d6dc9",
@@ -43,7 +43,7 @@
     "panel/v2_l2tp.py": "29d8d5313d6e95b3d69a746c0d38720cdffec9902530b7a24f12ced4b1fbfc67",
     "panel/v2_ppp.py": "4cd03c6e702a436c3525251fa7b3a5a16f7f2701ee6ed836ec6e6712ee2b98fc",
     "panel/v2_resources.py": "b1fea74e96de6b55e0350d0fc297a7cb919c4ec1552ccbbee6d998dcfcdf39ab",
-    "panel/web.py": "bd3adbad79c78229da9ef3de1680aac149dd4f712c1d57bf0e44d67bbfeb52d8",
+    "panel/web.py": "77222c67e69e4082092090801a871cec14a8a16e4a9e4652e9342f1ef009428c",
     "panel/worker.py": "de08dae33fd38061ff8822b2e322f5610441d064d6d3ddf3efc3293450ee12e9"
   }
 }
