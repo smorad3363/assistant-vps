@@ -14,7 +14,7 @@ args = parser.parse_args()
 root = Path(__file__).resolve().parent
 version = runpy.run_path(str(root / "panel/__init__.py"))["__version__"]
 files = ["install.sh", "gremgr.sh", "legacy-restore.sh", "pair.py", "gremgr-worker.service", "gremgr-web.service", "gremgr-pair@.service", "gremgr-docker-sync.service", "gremgr-docker-sync.timer"]
-files += ["gremgr-certificate.service", "gremgr-certificate.timer"]
+files += ["gremgr-certificate.service", "gremgr-certificate.timer", "gremgr-nord-pilot.service", "prepare-xray-bundle.sh", "install-web-release.sh"]
 files += [str(p.relative_to(root)) for p in root.glob("panel/**/*.py")]
 files += [str(p.relative_to(root)) for p in (root / "panel/static").iterdir() if p.is_file()]
 if args.check:

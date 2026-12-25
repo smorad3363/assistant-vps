@@ -1,14 +1,15 @@
 [Unit]
 Description=GRE Manager HTTPS interface
 Requires=gremgr-worker.service
-After=gremgr-worker.service
+Wants=gremgr-nord-pilot.service
+After=gremgr-worker.service gremgr-nord-pilot.service
 
 [Service]
 Type=simple
 User=gremgr
 Group=gremgr
 WorkingDirectory=/opt/gremgr/current
-ExecStart=/usr/bin/python3 -m panel.web
+ExecStart=/usr/bin/python3 -m panel.nord_web
 Restart=on-failure
 RestartSec=3
 UMask=0077

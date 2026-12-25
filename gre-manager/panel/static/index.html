@@ -46,6 +46,7 @@
   <nav class="tabs" aria-label="بخش‌های پنل">
     <a href="#gre" data-page="gre"><svg class="icon"><use href="#i-link"/></svg><span>GRE</span><span class="tab-count" id="gre-count">۰</span></a>
     <a href="#direct" data-page="direct"><svg class="icon"><use href="#i-route"/></svg><span>IPTables</span><span class="tab-count" id="direct-count">۰</span></a>
+    <a href="#nord" data-page="nord"><svg class="icon"><use href="#i-link"/></svg><span>NordVPN</span></a>
     <a href="#groups" data-page="groups"><svg class="icon"><use href="#i-route"/></svg><span>گروه‌ها</span></a>
     <a href="#benchmark" data-page="benchmark"><svg class="icon"><use href="#i-chart"/></svg><span>تست مسیر</span></a>
     <a href="#settings" data-page="settings"><svg class="icon"><use href="#i-settings"/></svg><span>تنظیمات</span></a>
@@ -64,6 +65,166 @@
       <div id="connection-list" class="connection-list" aria-live="off"></div>
       <section class="chart-panel" aria-labelledby="chart-title"><div class="section-heading"><div><h2 id="chart-title">ترافیک ۲۴ ساعت گذشته</h2><p class="muted small">حجم مصرف در بازه‌های پنج‌دقیقه‌ای</p></div><div class="legend"><span><i class="swatch down"></i>دریافت</span><span><i class="swatch up"></i>ارسال</span></div></div><div id="traffic-chart" class="traffic-chart"></div></section>
       <section class="events-panel"><div class="section-heading"><h2>آخرین رویدادها</h2><span class="muted small">خطاها و تغییرات مهم</span></div><div id="events-list"></div></section>
+    </section>
+
+    <section id="nord-page" hidden aria-labelledby="nord-title">
+      <div class="page-heading nd-page-heading"><h1 id="nord-title">مدیریت NordVPN</h1><button type="button" class="button compact secondary" id="nord-status" aria-haspopup="dialog" aria-controls="nd-account-popup">حساب‌ها</button></div>
+      <div class="settings-grid nd-dashboard-grid">
+        <section class="panel nd-active-panel" aria-labelledby="nd-active-title">
+          <div class="nd-account-row"><h2 id="nd-active-title">اتصال‌های فعال نورد</h2><span id="nd-active-count" class="muted small">—</span></div>
+          <div id="nd-active-list" class="muted small" role="status">در حال دریافت وضعیت…</div><div id="nd-xray-row" class="nd-xray-row" hidden><span id="nd-xray-status" class="muted small">برای ساخت اتصال، Xray را نصب کن</span><button type="button" class="button compact secondary" id="nd-xray-install">نصب Xray</button></div><p id="nd-xray-error" class="form-error" role="alert"></p>
+        </section>
+        <section class="panel nd-test-panel" id="nd-quality" aria-labelledby="nord-quality-title">
+          <div class="section-heading"><h2 id="nord-quality-title">تست و مقایسه</h2></div>
+          <div class="nd-test-tabs" role="group" aria-label="نوع بررسی">
+            <button type="button" class="button compact secondary" id="nd-tab-quality" aria-pressed="true" aria-controls="nd-quality-view">تست کیفیت</button>
+            <button type="button" class="button compact secondary" id="nd-tab-tunnel" aria-pressed="false" aria-controls="nd-tunnel-view">اتصال واقعی</button>
+          </div>
+          <div id="nd-quality-view">
+            <div class="nd-test-controls">
+              <select id="nd-test-scope" aria-label="محدوده تست"><option value="countries">تست کشورها</option><option value="all">همه سرورهای کشور</option><option value="one">سرور انتخابی</option></select>
+              <button type="button" class="button primary compact" id="nd-test-start">شروع</button>
+              <button type="button" class="button danger compact" id="nord-stop-quality" hidden>توقف</button>
+            </div>
+            <button type="button" id="nord-open-countries" aria-expanded="false" aria-controls="nord-country-picker" hidden>کشورها</button>
+            <button type="button" id="nord-all-servers" hidden>همه سرورها</button>
+            <button type="button" id="nord-one-server" hidden>سرور انتخابی</button>
+            <progress id="nord-quality-progress" value="0" max="1" hidden></progress>
+            <p id="nord-quality-status" class="muted small" role="status" aria-live="polite">آماده تست</p>
+          </div>
+          <div id="nd-tunnel-view" hidden>
+            <button type="submit" form="nord-test-form" class="button primary compact" id="nord-test" disabled>تست NordLynx</button>
+            <p class="field-hint" id="nd-tunnel-hint">ابتدا سرور را انتخاب کن</p>
+          <div class="nd-check" hidden>
+          <div class="section-heading"><h2 id="nord-result-title">نتیجه اتصال</h2><span class="muted small" id="nord-result-status" role="status">تستی انجام نشده</span></div>
+          <div class="detail-grid nord-result"><div><span class="data-label">سرور</span><bdi class="data-value" id="nord-result-server">—</bdi></div><div><span class="data-label">IP خروجی</span><bdi class="data-value" id="nord-result-ip">—</bdi></div><div><span class="data-label">زمان پاسخ</span><bdi class="data-value" id="nord-result-time">—</bdi></div><div><span class="data-label">Handshake</span><bdi class="data-value" id="nord-result-handshake">—</bdi></div></div>
+          </div>
+          </div>
+          <section id="nord-country-picker" class="nord-country-picker" hidden aria-labelledby="nord-picker-title">
+            <div class="nord-picker-header"><div><h3 id="nord-picker-title">کشورها</h3><span class="muted small" id="nord-picked-count">۰ کشور انتخاب شده</span></div><button type="button" class="button compact secondary" id="nord-close-countries">بستن</button></div>
+            <div class="nord-picker-tools"><input id="nord-country-search" type="search" placeholder="جست‌وجوی کشور" aria-label="جست‌وجوی کشور" autocomplete="off"><label class="nord-select-all"><input id="nord-select-all-countries" type="checkbox">انتخاب همه کشورها</label></div>
+            <div class="nord-country-scroll" id="nord-country-choices" role="group" aria-label="انتخاب کشورها"></div>
+            <div class="nord-picker-footer"><span class="nd-key"><b>✓ انتخاب</b> · <b>بدون افت</b> · <b>افت بسته</b> · <b>بی‌پاسخ</b></span><div class="button-row"><button type="button" class="button secondary compact" id="nd-use" hidden>استفاده از کشور</button><button type="button" class="button primary compact" id="nord-test-picked" disabled>تست انتخاب‌ها</button></div></div>
+          </section>
+          <section id="nd-results" hidden>
+            <div class="nd-account-row"><strong>نتایج کیفیت</strong><span class="muted small" id="nd-result-count"></span></div>
+            <div class="nd-result-head"><span>مقصد</span><span>پینگ</span><span>امتیاز</span></div>
+            <div id="nord-quality-rows"></div>
+          </section>
+          <dialog class="confirm-dialog" id="nd-quality-detail" aria-labelledby="nd-detail-title">
+            <div class="section-heading"><h2 id="nd-detail-title">جزئیات تست</h2><button type="button" class="button compact secondary" id="nd-detail-close">بستن</button></div>
+            <div id="nd-detail-metrics"></div><section id="nd-history" aria-labelledby="nd-history-title" hidden>
+              <div class="nd-account-row"><strong id="nd-history-title">میانگین کیفیت</strong><span id="nd-history-note" class="muted small"></span></div>
+              <div id="nd-history-grid"></div>
+              <p class="field-hint" id="nd-history-state" role="status"></p>
+            </section>
+            <button type="button" class="button primary compact" id="nd-detail-select">انتخاب سرور</button>
+          </dialog>
+          
+        </section>
+        <section class="panel nd-server-panel">
+          <div class="section-heading"><h2>انتخاب سرور</h2><button class="button compact secondary" type="button" id="nord-reload">↻ تازه‌سازی</button></div>
+          <form id="nord-test-form">
+              <label><select aria-label="انتخاب کشور" name="country" required><option value="">انتخاب کشور</option></select></label>
+            <div class="nd-live-scan" id="nd-live-scan" hidden>
+              <div class="nd-hourly-head"><span id="nd-scan-status" class="muted small" role="status" aria-live="polite">در حال بررسی سرورها…</span><button type="button" class="button compact secondary" id="nd-scan-stop">توقف</button><button type="button" class="button compact secondary" id="nd-scan-retry" hidden>بررسی دوباره</button></div>
+              <progress id="nd-scan-progress" max="1" value="0"></progress>
+            </div>
+            <details id="nd-manual"><summary>انتخاب دستی شهر و سرور</summary>
+              <label>شهر<select name="city" disabled><option value="">همه شهرها</option></select></label>
+            <label>سرور NordLynx<select name="server" dir="ltr" required disabled><option value="">انتخاب سرور</option></select></label>
+            <p class="field-hint" id="nord-server-meta" hidden></p>
+
+            </details>
+            <div class="nd-policy">
+              <div class="nd-account-row">
+                <span class="muted small">حالت</span>
+                <div class="nd-policy-modes" role="group" aria-label="حالت انتخاب سرور">
+                  <button type="button" class="button compact secondary" id="nd-policy-manual" aria-pressed="true">دستی</button>
+                  <button type="button" class="button compact secondary" id="nd-policy-stable" aria-pressed="false">خودکار پایدار</button>
+                </div>
+              </div>
+              <div id="nd-policy-summary" hidden>
+                <p id="nd-policy-state" class="field-hint" role="status"></p>
+                <p id="nd-policy-candidate" class="field-hint" hidden></p>
+                <button type="button" class="button secondary compact" id="nd-policy-adopt" hidden>انتخاب پیشنهادی برای تست</button>
+                <small class="muted">۱ ساعت · ۶ ساعت افت · همان کشور</small>
+              </div>
+              <p id="nd-policy-error" class="form-error" role="alert"></p>
+            </div>
+            <div class="nd-initial-quality" aria-live="polite"><button type="button" class="nd-ping-detail" id="nd-ping-detail" aria-haspopup="dialog" disabled><span>پینگ</span><strong id="nd-current-ping">—</strong></button><div><span>کیفیت اولیه</span><strong id="nd-current-score">—</strong></div><div><span>آخرین بررسی</span><strong id="nd-current-tested">تست نشده</strong></div></div>
+            <div class="nd-route"><strong id="nd-route" aria-live="polite"></strong>
+            <div class="button-row"><button type="button" class="button primary" id="nd-link-new" disabled>ساخت خروجی مرزبان</button><button type="button" class="button secondary compact" id="nd-export" disabled>WireGuard ↓</button></div>
+            </div>
+            <p class="form-error" id="nord-test-error" role="alert"></p>
+          </form>
+          <details class="nd-hourly" id="nd-monitor-details" hidden>
+              <summary><span>پایش مسیر آزمایشی</span><span class="nd-hourly-brief"><span id="nd-monitor-state">غیرفعال</span><bdi id="nd-monitor-avg">—</bdi><span id="nd-monitor-success">—</span></span></summary>
+              <div class="nd-hourly-content">
+                <div class="nd-account-row"><span class="muted small">آخرین بررسی مسیر</span><span id="nd-monitor-last">—</span></div>
+                <p id="nd-monitor-target" class="field-hint"></p>
+                <div class="button-row"><button type="button" class="button compact secondary" id="nd-monitor-on" hidden>فعال‌سازی</button><button type="button" class="button compact secondary" id="nd-monitor-off" hidden>توقف بررسی</button></div>
+              </div>
+          </details>
+        </section>
+
+      </div>
+        <dialog class="confirm-dialog" id="nd-link-dialog" aria-labelledby="nd-link-title">
+          <form id="nd-link-form">
+            <h2 id="nd-link-title">خروجی مرزبان</h2>
+            <label>پروتکل<select name="protocol"><option value="shadowsocks">Shadowsocks 2022</option><option value="vmess">VMess TCP</option></select></label>
+            <p class="muted small" id="nd-link-target"></p>
+            <label>دامنه<input name="domain" dir="ltr" autocomplete="off" required maxlength="253" placeholder="example.com"></label>
+            <label>پورت<input name="port" type="number" dir="ltr" min="1024" max="65535" required></label>
+            <label class="switch-line"><input name="confirm" type="checkbox" required>این حساب و مقصد در اتصال دیگری استفاده نمی‌شوند</label>
+            <p class="field-hint">بدون TLS · اطلاعات اتصال خودکار</p>
+            <div class="button-row"><button type="submit" class="button primary">ساخت و دانلود JSON</button><button type="button" class="button secondary" id="nd-link-cancel">انصراف</button></div>
+            <p id="nd-link-error" class="form-error" role="alert"></p>
+          </form>
+        </dialog>
+        <dialog class="confirm-dialog nord-account-panel" id="nd-account-popup" aria-labelledby="nd-account-popup-title">
+          <div class="section-heading"><h2 id="nd-account-popup-title">حساب نورد</h2><div class="nd-account-actions"><button class="button secondary compact" id="nd-add" type="button" hidden>＋ حساب جدید</button><button type="button" class="button secondary compact" id="nd-account-close">بستن</button></div></div>
+          <label id="nd-select" hidden><select aria-label="حساب انتخابی" id="nd-user"></select></label>
+          <p class="muted small" id="nd-empty" hidden>برای تست و خروجی، یک حساب اضافه کن.</p>
+
+          <div id="nord-account-summary" hidden>
+            <div class="nd-account-row">
+              <strong id="nord-account-name" hidden>حساب ۱</strong>
+              <span id="nord-account-state" class="status paused"><i></i><span>ثبت شده</span></span>
+              <div class="nd-account-actions"><button type="button" class="button compact secondary" id="nd-subscription-retry" hidden>بررسی مجدد</button><button type="button" class="button compact secondary" id="nord-edit-info" hidden>ویرایش</button></div>
+            </div>
+            <div class="nd-account-row nd-subscription-row">
+              <span id="nord-account-days" class="muted small">نامشخص</span>
+              <span id="nd-account-usage" class="nd-usage muted small" title="تعداد کل اتصال‌های هم‌زمان در حساب از API نورد قابل دریافت نیست.">اتصال: — / ۱۰</span>
+              
+            </div>
+            <p id="nord-account-alert" class="notice warning" hidden></p>
+            <div class="nd-account-row nd-account-footer">
+              <span class="muted small" id="nd-expiry-caption"><span id="nd-expiry-label">انقضا:</span> <bdi id="nord-account-expiry">—</bdi></span><span id="nd-account-online" class="muted small"></span>
+              <button type="button" class="button compact secondary" id="nord-clear" hidden>حذف</button>
+            </div>
+            <p id="nd-report" class="field-hint" role="status" hidden></p>
+          </div>
+          <form id="nord-info-form" hidden>
+            <label>نام دلخواه حساب<input name="name" maxlength="60" required></label>
+            <label id="nd-edit-expiry" hidden>تاریخ انقضا (میلادی)<input name="expires" type="date" dir="ltr" disabled></label>
+            <label>توکن دسترسی (اختیاری)<input name="access_token" type="password" dir="ltr" autocomplete="off" spellcheck="false" maxlength="512" placeholder="برای بررسی آنلاین حساب"></label>
+            <p class="field-hint">خالی بگذار تا توکن قبلی حفظ شود. با ثبت توکن، اعتبار اشتراک هر ساعت از نورد بررسی می‌شود.</p>
+            <div class="button-row"><button type="submit" class="button primary">ذخیره</button><button type="button" class="button secondary" id="nord-cancel-info">انصراف</button></div>
+            <p class="form-error" id="nord-info-error" role="alert"></p>
+          </form>
+          <p class="form-error" id="nord-account-error" role="alert"></p>
+        </dialog>
+          <dialog id="nd-dialog" class="confirm-dialog" aria-labelledby="nd-dialog-title"><form id="nord-auth-form" hidden>
+            <h2 id="nd-dialog-title">افزودن حساب نورد</h2>
+            <label>نام حساب<input name="alias" maxlength="60" required placeholder="مثلاً نورد اصلی"></label>
+            <label id="nd-add-expiry" hidden>تاریخ انقضا (اختیاری)<input type="date" name="expires" dir="ltr" disabled></label>
+            <label>روش افزودن حساب<select name="mode"><option value="token">توکن دسترسی (Access Token)</option><option value="key">کلید خصوصی (Private Key)</option></select></label>
+            <label id="nord-secret-label">توکن دسترسی<input name="value" type="password" dir="ltr" autocomplete="off" spellcheck="false" maxlength="512" required></label>
+            <p class="field-hint" id="nd-token"><a href="https://my.nordaccount.com/" target="_blank" rel="noopener noreferrer">دریافت توکن از Nord Account ↗</a><br><bdi dir="ltr">NordVPN → Advanced settings → Get access token</bdi><br>بعد از تأیید ایمیل، Generate new token را بزن. توکن فقط یک بار نمایش داده می‌شود.</p>
+            <div class="button-row"><button type="submit" class="button primary">ذخیره و انتخاب</button><button type="button" class="button secondary" id="nd-cancel" hidden>انصراف</button></div>
+            <p class="form-error" id="nord-auth-error" role="alert"></p>
+          </form></dialog>
     </section>
 
     <section id="groups-page" hidden aria-labelledby="v2-groups-title">

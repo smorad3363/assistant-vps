@@ -58,7 +58,7 @@ m=json.load(open(sys.argv[1]))
 if m.get('schema')!=1 or not re.fullmatch(r'[0-9a-f]{40}|WORKTREE',m.get('revision','')):
  raise SystemExit('Invalid release revision.')
 files=m.get('files',{})
-required={'install.sh','gremgr.sh','pair.py','legacy-restore.sh','gremgr-worker.service','gremgr-web.service','panel/worker.py','panel/web.py','panel/engine.py','panel/controller.py','panel/static/index.html','panel/static/app.js','panel/static/style.css'}
+required={'install.sh','gremgr.sh','pair.py','legacy-restore.sh','gremgr-worker.service','gremgr-web.service','panel/worker.py','panel/web.py','panel/engine.py','panel/controller.py','panel/static/index.html','panel/static/app.js','panel/static/style.css','gremgr-nord-pilot.service','prepare-xray-bundle.sh','install-web-release.sh','panel/nord_web.py','panel/nord_pilot.py'}
 if not required.issubset(files) or len(files)>100: raise SystemExit('Incomplete package manifest.')
 for path,digest in files.items():
  if not re.fullmatch(r'[a-zA-Z0-9_./@-]+',path) or path.startswith('/') or '..' in path.split('/') or not re.fullmatch(r'[0-9a-f]{64}',digest):
@@ -78,6 +78,7 @@ while read -r file digest; do
   fi
   printf '%s  %s\n' "$digest" "$work/package/$file" | sha256sum -c --status
 done < "$work/files"
+bash "$work/package/prepare-xray-bundle.sh" "$work/package"
 python3 -m compileall -q "$work/package/panel"
 for script in install.sh gremgr.sh legacy-restore.sh; do bash -n "$work/package/$script"; done
 getent group gremgr >/dev/null || groupadd --system gremgr
@@ -87,16 +88,16 @@ release=$(mktemp -d "/opt/gremgr/releases/$VERSION-$REVISION-XXXXXX")
 cp -a "$work/package/." "$release/"
 find "$release" -type d -exec chmod 755 {} +
 find "$release" -type f -exec chmod 644 {} +
-chmod 755 "$release/gremgr.sh" "$release/legacy-restore.sh" "$release/install.sh" "$release/pair.py"
+chmod 755 "$release/gremgr.sh" "$release/legacy-restore.sh" "$release/install.sh" "$release/pair.py" "$release/prepare-xray-bundle.sh" "$release/install-web-release.sh"
 cp "$work/release.json" "$release/release.json"
 backup="/etc/gremgr/backups/install-$(date +%Y%m%d-%H%M%S)-$$"
 install -d -m 700 "$backup"
 old_release=""
 if [[ -e /opt/gremgr/current ]]; then old_release=$(readlink -f /opt/gremgr/current); fi
 targets=(/usr/local/sbin/gremgr /usr/local/sbin/gremgr-pair /etc/systemd/system/gremgr-worker.service
-         /etc/systemd/system/gremgr-web.service /etc/systemd/system/gremgr-certificate.service
+         /etc/systemd/system/gremgr-web.service /etc/systemd/system/gremgr-nord-pilot.service /etc/systemd/system/gremgr-web.service.d/90-nord-pilot.conf /etc/systemd/system/gremgr-certificate.service
          /etc/systemd/system/gremgr-certificate.timer /etc/gremgr/panel.json /etc/gremgr/tls/cert.pem /etc/gremgr/tls/key.pem)
-services=(gremgr-worker.service gremgr-web.service)
+services=(gremgr-worker.service gremgr-nord-pilot.service gremgr-web.service)
 restart=()
 enabled=()
 for unit in "${services[@]}"; do
@@ -173,7 +174,7 @@ trap 'rollback_install $?' ERR
 trap 'rollback_install 129' HUP
 trap 'rollback_install 130' INT
 trap 'rollback_install 143' TERM
-if [[ -n "$old_release" ]]; then systemctl stop "${services[@]}"; fi
+if [[ -n "$old_release" ]] && (("${#restart[@]}")); then systemctl stop "${restart[@]}"; fi
 for target in "${targets[@]}"; do
   [[ ! -e "$target" && ! -L "$target" ]] || cp -a "$target" "$backup/$(basename "$target")"
 done
@@ -185,6 +186,8 @@ install -m 755 "$release/gremgr.sh" /usr/local/sbin/gremgr
 install -m 755 "$release/pair.py" /usr/local/sbin/gremgr-pair
 install -m 644 "$release/gremgr-worker.service" /etc/systemd/system/gremgr-worker.service
 install -m 644 "$release/gremgr-web.service" /etc/systemd/system/gremgr-web.service
+install -m 644 "$release/gremgr-nord-pilot.service" /etc/systemd/system/gremgr-nord-pilot.service
+rm -f /etc/systemd/system/gremgr-web.service.d/90-nord-pilot.conf
 install -m 644 "$release/gremgr-certificate.service" /etc/systemd/system/gremgr-certificate.service
 install -m 644 "$release/gremgr-certificate.timer" /etc/systemd/system/gremgr-certificate.timer
 previous_password=$(python3 - "$state_db" <<'PY'
@@ -212,7 +215,7 @@ if [[ ! -s /etc/gremgr/tls/cert.pem || ! -s /etc/gremgr/tls/key.pem ]]; then
 fi
 install -d -m 750 -o root -g gremgr /run/gremgr
 systemctl daemon-reload
-systemctl enable gremgr-worker.service gremgr-web.service >/dev/null
+systemctl enable "${services[@]}" >/dev/null
 systemctl start "${services[@]}"
 readiness_url=$(python3 - <<'PY'
 import json
@@ -227,7 +230,7 @@ PY
 )
 ready=0
 for attempt in {1..30}; do
-  if systemctl is-active --quiet gremgr-worker.service && systemctl is-active --quiet gremgr-web.service &&
+  if systemctl is-active --quiet gremgr-worker.service && systemctl is-active --quiet gremgr-nord-pilot.service && systemctl is-active --quiet gremgr-web.service &&
      curl --noproxy '*' -kfsS --connect-timeout 1 --max-time 2 "$readiness_url" -o "$work/readiness" 2>/dev/null &&
      grep -Fq 'GRE Manager' "$work/readiness"; then ready=1; break; fi
   sleep 1

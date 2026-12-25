@@ -1,0 +1,18 @@
+[Unit]
+Description=GRE Manager isolated NordLynx pilot
+After=network-online.target gremgr-worker.service
+Wants=network-online.target
+[Service]
+Type=simple
+User=root
+Group=gremgr
+WorkingDirectory=/opt/gremgr/current
+ExecStart=/usr/bin/python3 -m panel.nord_pilot
+RuntimeDirectory=gremgr-nord
+RuntimeDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

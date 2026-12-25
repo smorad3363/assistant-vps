@@ -83,6 +83,7 @@ function showToast(text) {
 }
 function showLogin() {
   $('#app').hidden = true; $('#login-view').hidden = false;
+  nordReset();
   $('#v2-invite-form').reset(); $('#v2-pair-form').reset(); $('#v2-invite-output').hidden = true;
 }
 function setError(form, error) {
@@ -117,11 +118,11 @@ async function refresh(quiet = false) {
 
 function navigate() {
   const previous = page;
-  page = [...connectionPages,'groups','benchmark','settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'gre';
+  page = [...connectionPages,'nord','groups','benchmark','settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'gre';
   if (previous !== page) window.scrollTo(0,0);
   $$('.tabs a').forEach(x => { if(x.dataset.page === page) x.setAttribute('aria-current','page'); else x.removeAttribute('aria-current'); });
   $('#connections-page').hidden = !connectionPages.includes(page);
-  for (const name of ['groups','benchmark','settings']) $('#' + name + '-page').hidden = page !== name;
+  for (const name of ['nord','groups','benchmark','settings']) $('#' + name + '-page').hidden = page !== name;
   if (connectionPages.includes(page)) {
     const gre = page === 'gre';
     $('#page-title').textContent = gre ? 'تونل‌های GRE' : 'انتقال مستقیم';
@@ -129,6 +130,7 @@ function navigate() {
     $('#page-description').textContent = gre ? 'وضعیت مسیرها و ترافیک، در یک نگاه.' : 'انتقال پورت‌های ایران به IP یا دامنه مقصد.';
     $('#add-connection span').textContent = gre ? 'افزودن GRE' : 'افزودن انتقال';
   }
+  if(page==='nord'&&previous!==page){ndHealthVisited=false;ndHealthPending=true;}
   if (state) render();
   if (page === 'benchmark') {
     benchJob ??= sessionStorage.getItem('gremgr-benchmark');
@@ -141,6 +143,7 @@ function render() {
   $('#direct-count').textContent = fa.format(state.connections.filter(x=>x.kind==='direct').length);
   $('#version').textContent = 'v' + state.version;
   if (page === 'settings') return renderSettings();
+  if (page === 'nord') { nordInit(); ndRunPendingHealth(); return; }
   if (page === 'groups' || page === 'benchmark') {
     if (!v2Load && Date.now() - v2LoadedAt >= 5000) {
       v2Load = refreshGroups().catch(error => {
@@ -939,6 +942,766 @@ $('#backup-file').addEventListener('change',async e=>{
     if(accepted)await runJob('backup.restore',{content,address_map});
   }catch(error){showToast(failText(error));}finally{e.target.value='';}
 });
+const nordAuth = $('#nord-auth-form'), nordForm = $('#nord-test-form');
+let ndXray=null,ndXrayBusy=false;
+function ndRenderXray(data){
+  if(data)ndXray=data;
+  const row=$('#nd-xray-row'),btn=$('#nd-xray-install'),status=$('#nd-xray-status');
+  row.hidden=!ndXray;
+  if(!ndXray)return;
+  btn.hidden=!!ndXray.installed;
+  btn.disabled=ndXrayBusy||ndXray.busy||!ndXray.bundled||!ndXray.supported;
+  btn.textContent=ndXrayBusy||ndXray.busy?'در حال نصب…':'نصب Xray';
+  status.textContent=ndXray.installed?'Xray '+ndXray.version+' · آماده':!ndXray.supported?'معماری پشتیبانی نمی‌شود':!ndXray.bundled?'بسته Xray موجود نیست':'برای ساخت اتصال، Xray را نصب کن';
+}
+$('#nd-xray-install').onclick=async()=>{
+  if(ndXrayBusy||!ndXray?.bundled||ndXray.installed)return;
+  if(!await confirmAction('نصب Xray','فقط بسته موجود نصب می‌شود؛ هیچ اتصال یا پورت جدیدی فعال نخواهد شد.','نصب',false))return;
+  ndXrayBusy=true;$('#nd-xray-error').textContent='';ndRenderXray();
+  try{ndRenderXray(await api('nord.xrayInstall',{confirm:true}));}
+  catch(e){$('#nd-xray-error').textContent=nordMessage(e);}
+  finally{ndXrayBusy=false;ndRenderXray();nordEnable();}
+};
+
+let ndItems=[],ndConnections=[],ndTestTab='quality',ndLinkBusy=false;
+let nordReady = false, nordConfigured = false, nordRows = [], nordBusy = false, nordGeneration = 0, nordInfo = null;
+let nordCountryList=[], nordCountryQuality=new Map(), nordServerQuality=new Map(), nordQualityBusy=false, nordQualityStop=false, nordQualityMode='countries';
+const nordPickedCountries=new Set();
+const nordCountryNames=new Intl.DisplayNames(['fa'],{type:'region'});
+const ndQualityStorage='gremgr_nord_quality_v1';
+let ndHealthPending=false, ndHealthVisited=false, ndLoading=false;
+let ndQuickQuality=new Map(),ndScanBusy=false,ndScanToken=0,ndScanQueue=Promise.resolve(),ndManualServer=false,ndMonitorBusy=false;
+function ndLiveQuality(id){
+  const q=ndQuickQuality.get(id),d=nordServerQuality.get(id);
+  return q&&(!d||q.at>=d.at)?q:d;
+}
+function ndPreviewScore(r){
+  if(!r||r.status!=='ok'||r.sent!==5||r.p95==null||r.loss==null)return null;
+  return ndQualityScore({...r,sent:20});
+}
+function ndScanCancel(){
+  ndScanToken++;ndScanBusy=false;ndQuickQuality.clear();ndManualServer=false;
+  $('#nd-live-scan').hidden=true;
+}
+function ndStartScan(country,rows,generation){
+  const token=++ndScanToken,previous=ndScanQueue;
+  ndQuickQuality.clear();ndManualServer=false;ndScanBusy=true;
+  const panel=$('#nd-live-scan'),progress=$('#nd-scan-progress'),status=$('#nd-scan-status');
+  panel.hidden=false;progress.max=rows.length;progress.value=0;
+  $('#nd-scan-stop').hidden=false;$('#nd-scan-retry').hidden=true;
+  status.textContent='بررسی سریع '+fa.format(rows.length)+' سرور…';
+  nordServers();
+  const valid=()=>token===ndScanToken&&generation===nordGeneration&&Number(nordForm.elements.country.value)===country;
+  ndScanQueue=(async()=>{
+    await previous.catch(()=>{});
+    let done=0,failed=0;
+    try{
+      for(let i=0;i<rows.length;i+=12){
+        if(!valid())return;
+        const batch=rows.slice(i,i+12);
+        try{
+          const out=await api('nord.probeServers',{country,ids:batch.map(r=>r.id),quick:true});
+          if(!valid())return;
+          for(const r of out)ndQuickQuality.set(r.id,r);
+        }catch(e){
+          if(!valid())return;
+          if(e.status===401)throw e;
+          if(String(e.error||e.message).includes('already running')){
+            await new Promise(resolve=>setTimeout(resolve,1500));
+            if(!valid())return;
+            try{const out=await api('nord.probeServers',{country,ids:batch.map(r=>r.id),quick:true});if(!valid())return;for(const r of out)ndQuickQuality.set(r.id,r);}
+            catch(e2){if(e2.status===401)throw e2;failed+=batch.length;}
+          }else failed+=batch.length;
+        }
+        done+=batch.length;progress.value=done;
+        status.textContent='بررسی '+fa.format(done)+' از '+fa.format(rows.length)+' سرور';
+        nordServers();
+      }
+      if(valid())status.textContent='بررسی سریع: '+fa.format(ndQuickQuality.size)+' از '+fa.format(rows.length)+' سرور'+(failed?' · '+fa.format(failed)+' بررسی ناموفق':'');
+    }catch(e){if(valid())status.textContent=nordMessage(e);}
+    finally{if(valid()){ndScanBusy=false;$('#nd-scan-stop').hidden=true;$('#nd-scan-retry').hidden=false;nordServers();ndRunPendingHealth();}}
+  })();
+}
+let ndPolicyBusy=false;
+function ndRenderPolicy(){
+  const p=nordInfo?.policy||{mode:'manual'},stable=p.mode==='stable',candidate=p.candidate;
+  const target=ndTarget(),row=nordRows.find(x=>x.id===target.server);
+  const manual=$('#nd-policy-manual'),auto=$('#nd-policy-stable');
+  manual.setAttribute('aria-pressed',String(!stable));auto.setAttribute('aria-pressed',String(stable));
+  manual.disabled=ndPolicyBusy||!nordInfo?.id||!stable;
+  auto.disabled=ndPolicyBusy||!nordInfo?.id||!row||ndScanBusy||nordBusy||(stable&&p.country===target.country&&p.server===target.server);
+  $('#nd-policy-summary').hidden=!stable;
+  const elapsed=p.bad_since?Math.max(0,Math.floor(((p.last?.at||p.bad_since)-p.bad_since)/3600)):0;
+  const label=({waiting:'در انتظار اولین بررسی',healthy:'کیفیت اولیه پایدار',unknown:'داده کافی نیست',degraded:'افت کیفیت '+fa.format(elapsed)+' ساعت از ۶ ساعت',candidate_due:'در حال بررسی جایگزین',candidate_ready:'جایگزین پیشنهادی آماده بررسی اتصال',no_candidate:'جایگزین مناسب پیدا نشد'})[p.state]||'در انتظار بررسی';
+  $('#nd-policy-state').textContent=stable?(p.hostname||'')+' · '+label+(p.last?.at?' · '+when(p.last.at):''):'';
+  $('#nd-policy-candidate').hidden=!candidate;
+  $('#nd-policy-candidate').textContent=candidate?candidate.hostname+' · '+(candidate.city||'')+' · '+latin.format(candidate.ping)+' ms · تست اتصال واقعی تأیید نشده':'';
+  $('#nd-policy-adopt').hidden=!candidate||p.country!==target.country||!nordRows.some(x=>x.id===candidate.server);
+  $('#nd-policy-adopt').disabled=ndScanBusy||nordBusy;
+}
+async function ndSetPolicy(mode){
+  if(ndPolicyBusy||!nordInfo?.id)return;
+  const target=ndTarget(),id=target.account,gen=nordGeneration;
+  if(mode==='stable'&&!nordRows.some(x=>x.id===target.server))return;
+  ndPolicyBusy=true;$('#nd-policy-error').textContent='';ndRenderPolicy();
+  try{
+    const p=await api('nord.policy',{mode,country:target.country,server:target.server,account:id});
+    if(gen===nordGeneration&&nordInfo?.id===id){nordInfo.policy=p;const item=ndItems.find(x=>x.id===id);if(item)item.policy=p;}
+  }catch(e){if(gen===nordGeneration)$('#nd-policy-error').textContent=nordMessage(e);}
+  finally{ndPolicyBusy=false;ndRenderPolicy();}
+}
+function ndRenderMonitor(m){
+  m=m||{};
+  const last=m.last;
+  $('#nd-monitor-state').textContent=m.running?'در حال بررسی':m.enabled?'فعال':'غیرفعال';
+  $('#nd-monitor-avg').textContent=last?.avg_ms!=null?latin.format(last.avg_ms)+' ms':'—';
+  $('#nd-monitor-avg').hidden=!last;$('#nd-monitor-success').hidden=!last;
+  $('#nd-monitor-success').textContent=last?.attempts?fa.format(last.success)+' از '+fa.format(last.attempts):'—';
+  $('#nd-monitor-last').textContent=last?.at?when(last.at):'—';
+  $('#nd-monitor-target').textContent=m.enabled?(m.hostname||'سرور تست')+(m.next?' · نوبت بعد: '+when(m.next):''):'یک سرور جدا از اتصال‌های کاربران را برای بررسی ساعتی انتخاب کن.';
+  $('#nd-monitor-details').hidden=!m.enabled;
+  $('#nd-monitor-on').hidden=true;
+  $('#nd-monitor-off').hidden=!m.enabled;
+  $('#nd-monitor-on').disabled=ndMonitorBusy||ndScanBusy||!nordInfo?.id||!Number(nordForm.elements.server.value);
+  $('#nd-monitor-off').disabled=ndMonitorBusy;
+}
+async function ndRefreshMonitor(){
+  if(page!=='nord'||!nordInfo?.id||ndMonitorBusy||nordBusy||document.hidden)return;
+  const id=nordInfo.id,gen=nordGeneration;
+  try{
+    const data=await api('nord.status',{account:id});
+    if(gen!==nordGeneration||nordInfo?.id!==id||data.account_info?.id!==id)return;
+    ndRenderXray(data.xray);
+    ndItems=data.accounts||ndItems;
+    if(Array.isArray(data.connections))ndConnections=data.connections;
+    nordInfo={...nordInfo,...data.account_info};
+    for(const option of $('#nd-user').options){
+      const item=ndItems.find(x=>x.id===option.value);
+      if(item)option.textContent=item.name+' · '+ndHealthLabel(item)+(item.days==null?'':item.days<0?' · موعد گذشته':' · '+fa.format(item.days)+' روز');
+    }
+    ndRenderMonitor(nordInfo.monitor);
+    ndAccountHealth(nordInfo);ndRenderPolicy();
+  }catch(e){}
+}
+async function ndConfigureMonitor(enabled){
+  const id=nordInfo?.id,target=ndTarget(),row=nordRows.find(s=>s.id===target.server);
+  if(!id||ndMonitorBusy||enabled&&!row)return;
+  if(enabled&&!await confirmAction('فعال‌سازی بررسی ساعتی','این مقصد ('+row.hostname+') باید فقط برای تست همین حساب باشد و با همین حساب در هیچ اتصال فعالی استفاده نشود. بررسی هر ساعت سه بار انجام می‌شود. این مقصد برای خروجی این حساب رزرو خواهد شد.','فعال‌سازی',false))return;
+  if(nordInfo?.id!==id)return;
+  ndMonitorBusy=true;ndRenderMonitor(nordInfo.monitor);
+  try{
+    const m=await api('nord.monitor',{account:id,enabled,country:target.country,server:target.server,reserved:enabled});
+    if(nordInfo?.id===id){nordInfo.monitor=m;ndRenderMonitor(m);}
+  }catch(e){$('#nord-account-error').textContent=nordMessage(e);}
+  finally{ndMonitorBusy=false;if(nordInfo)nordEnable();}
+}
+
+function ndQualityScore(r){
+  if(!r||r.status!=='ok'||r.sent!==20||r.p95==null||r.loss==null)return null;
+  return Math.round(Math.max(0,100-Math.min(100,r.loss*2.5)-Math.min(45,r.p95/5)-Math.min(20,(r.jitter??20)*1.5)-Math.min(15,(r.load??100)*0.15)));
+}
+function ndRestoreQuality(){
+  try{
+    const data=JSON.parse(sessionStorage.getItem(ndQualityStorage)||'null');
+    if(!data||!Number.isFinite(data.at)||Date.now()-data.at>86400000)return;
+    for(const [id,q] of data.countries||[])if(Number.isInteger(id)&&q&&typeof q.status==='string')nordCountryQuality.set(id,q);
+    for(const [id,q] of data.servers||[])if(Number.isInteger(id)&&q&&typeof q.status==='string')nordServerQuality.set(id,q);
+  }catch(e){}
+}
+function ndSaveQuality(){
+  try{sessionStorage.setItem(ndQualityStorage,JSON.stringify({at:Date.now(),countries:[...nordCountryQuality],servers:[...nordServerQuality].slice(-1500)}));}catch(e){}
+}
+function ndShowCurrentQuality(){
+  const id=Number(nordForm.elements.server.value),r=ndLiveQuality(id);
+  const score=ndQualityScore(r)??ndPreviewScore(r);
+  $('#nd-current-ping').textContent=r?.ping==null?'—':latin.format(r.ping)+' ms';
+  $('#nd-ping-detail').disabled=!id;
+  $('#nd-current-score').textContent=score==null?'—':fa.format(score)+' از ۱۰۰'+(r?.sent===5?' · سریع':'');
+  $('#nd-current-tested').textContent=r?.at?when(r.at):'تست نشده';
+}
+function ndQueueHealth(){
+  ndHealthPending=true;
+  ndRunPendingHealth();
+}
+function ndRunPendingHealth(){
+  if(!ndHealthPending||ndLoading||page!=='nord'||nordBusy||!nordReady||!nordInfo?.id||!nordAuth.hidden||!$('#nord-info-form').hidden)return;
+  ndHealthPending=false;ndRefreshMonitor();
+}
+
+function nordReset() {
+  $('#nd-dialog').close();$('#nd-account-popup').close();$('#nd-quality-detail').close();$('#nd-link-dialog').close();ndSelectTestTab('quality');$('.nd-check').hidden=true;$('#nd-report').textContent='';
+  ndHealthPending=false;ndHealthVisited=false;ndScanCancel();try{sessionStorage.removeItem(ndQualityStorage);}catch(e){}
+  ndXray=null;ndRenderXray();
+  ndItems=[];ndConnections=[];ndActiveOverview();$('#nd-user').replaceChildren();$('#nd-select').hidden=$('#nd-add').hidden=true;
+  $('#nd-route').textContent='';
+  $('#nord-result-title').textContent='نتیجه تست';
+  nordGeneration++; nordReady=false; nordConfigured=false; nordRows=[];
+  nordQualityStop=true; nordCountryList=[]; nordCountryQuality.clear(); nordServerQuality.clear(); nordPickedCountries.clear(); nordCountryPicker(false); nordQualityRender(); nordCountryPickerRender();
+  nordAuth.reset(); nordForm.reset(); nordForm.elements.city.disabled=true; nordForm.elements.server.disabled=true;
+  nordOptions(nordForm.elements.country,[], 'انتخاب کشور');
+  nordOptions(nordForm.elements.city,[], 'همه شهرها');
+  nordOptions(nordForm.elements.server,[], 'انتخاب سرور');
+  ndHeaderAccount(null); $('#nord-clear').hidden=true; nordInfo=null;
+  $('#nord-account-summary').hidden=true; $('#nord-info-form').hidden=true; $('#nord-edit-info').hidden=true; nordAuth.hidden=false;
+  for(const id of ['server','ip','time','handshake']) $('#nord-result-'+id).textContent='—';
+  $('#nord-result-status').textContent='تستی انجام نشده';
+  $('#nord-auth-error').textContent=''; $('#nord-test-error').textContent='';
+  nordEnable();
+}
+function nordOptions(select,items,placeholder) {
+  select.replaceChildren(new Option(placeholder,''));
+  for(const item of items) select.add(new Option(item.label,String(item.value)));
+}
+function nordMessage(error) {
+  const x=String(error.error || error.message || '');
+  if(error.status===401) return 'نشست منقضی شده است؛ دوباره وارد پنل شو.';
+  if(x.includes('Invalid WireGuard key')) return 'کلید خصوصی WireGuard معتبر نیست.';
+  if(x.includes('HTTP 401')||x.includes('HTTP 403')) return 'توکن NordVPN معتبر نیست یا دسترسی ندارد.';
+  if(x.includes('No HTTPS test target available'))return 'مقصدهای عمومی تست در دسترس نیستند؛ وضعیت تونل مشخص نیست.';
+  if(x.includes('HTTPS failed'))return 'تونل متصل شد ولی اینترنت خروجی پاسخ نداد.';
+  if(x.includes('handshake')) return 'سرور به درخواست اتصال پاسخ نداد.';
+  if(x.includes('Test already')) return 'تست دیگری در حال اجراست.';
+  if(x.includes('Duplicate key'))return 'این حساب قبلاً ثبت شده است.';
+  if(x.includes('Duplicate name'))return 'نام دیگری برای حساب انتخاب کن.';
+  if(x.includes('Select account'))return 'حساب پیدا نشد. صفحه را تازه‌سازی کن.';
+  if(x.includes('Invalid account name')) return 'نام حساب را وارد کن.';
+  if(x.includes('Token does not match account'))return 'این توکن متعلق به حساب انتخابی نیست.';
+  if(x.includes('Xray bundle'))return 'بسته Xray موجود نیست یا صحت آن تأیید نشد.';
+  if(x.includes('Insufficient disk space'))return 'فضای دیسک برای نصب Xray کافی نیست.';
+  if(x.includes('Xray installation already'))return 'نصب Xray در حال انجام است.';
+  if(x.includes('Install Xray first'))return 'ابتدا Xray را نصب کن.';
+  if(x.includes('Invalid output address'))return 'دامنه یا IP معتبر وارد کن.';
+  if(x.includes('Invalid output port'))return 'پورت باید بین ۱۰۲۴ تا ۶۵۵۳۵ باشد.';
+  if(x.includes('Output port already used'))return 'این پورت قبلاً استفاده شده است.';
+  if(x.includes('Account server already used'))return 'این حساب روی همین سرور یک اتصال دارد.';
+  if(x.includes('Account has connections'))return 'ابتدا اتصال‌های این حساب را حذف کن.';
+  if(x.includes('connection limit reached'))return 'سقف اتصال‌های تحت مدیریت پر شده است.';
+  if(x.includes('Insufficient memory'))return 'حافظه آزاد برای ساخت اتصال کافی نیست.';
+  if(x.includes('Xray configuration rejected'))return 'کانفیگ Xray معتبر نیست.';
+  if(x.includes('Connection service')||x.includes('Connection listener'))return 'راه‌اندازی یا توقف سرویس ناموفق بود.';
+  if(x.includes('Invalid expiry date')) return 'تاریخ انقضا معتبر نیست.';
+  if(x.includes('Reserved monitoring server'))return 'این سرور برای بررسی ساعتی رزرو شده است. سرور دیگری انتخاب کن.';
+  return 'عملیات انجام نشد. دوباره تلاش کن.';
+}
+function ndTarget(){
+  return {account:nordInfo?.id,country:Number(nordForm.elements.country.value),server:Number(nordForm.elements.server.value)};
+}
+function nordEnable(){
+  const target=ndTarget(),row=nordRows.find(x=>x.id===target.server);
+  $('#nd-route').textContent=!target.account?'حساب انتخاب نشده':row?.hostname||'سرور انتخاب نشده';
+  $('#nord-test').disabled=nordBusy||ndScanBusy||!target.account||!row||!nordAuth.hidden||!$('#nord-info-form').hidden;
+  $('#nd-tunnel-hint').textContent=row?row.hostname:'ابتدا سرور را انتخاب کن';
+
+  const m=nordInfo?.monitor;
+  $('#nd-export').disabled=$('#nord-test').disabled||(m?.enabled&&m.country===target.country&&m.server===target.server);
+  $('#nd-link-new').disabled=$('#nd-export').disabled||!ndXray?.installed||ndLinkBusy;
+
+  ndRenderMonitor(m);ndRenderPolicy();
+  $('#nd-user').disabled=nordBusy;
+  for(const id of ['nd-add','nord-edit-info','nord-clear'])document.getElementById(id).disabled=nordBusy;
+}
+function ndAdding(open){
+  nordAuth.hidden=!open;
+  $('#nd-cancel').hidden=false;
+  $('#nd-empty').hidden=nordConfigured;
+  if(open)$('#nd-dialog').showModal();else $('#nd-dialog').close();
+  $('#nd-add').hidden=open;
+  $('#nd-select').hidden=!nordConfigured||open;
+  $('#nord-account-summary').hidden=open||!nordConfigured;
+  $('#nord-info-form').hidden=true;
+  $('#nord-auth-error').textContent='';
+  nordAuth.reset();nordAuth.elements.mode.dispatchEvent(new Event('change'));
+  nordEnable();if(open)nordAuth.elements.alias.focus();
+}
+$('#nord-status').onclick=()=>{const dialog=$('#nd-account-popup');if(!dialog.open)dialog.showModal();};
+$('#nd-account-close').onclick=()=>$('#nd-account-popup').close();
+$('#nd-account-popup').addEventListener('close',()=>{
+  if(!$('#nord-info-form').hidden){$('#nord-info-form').reset();$('#nord-info-form').hidden=true;$('#nord-account-summary').hidden=!nordConfigured;nordEnable();}
+});
+$('#nd-dialog').oncancel=e=>{e.preventDefault();ndAdding(false);};
+$('#nd-add').onclick=()=>ndAdding(true);
+$('#nd-cancel').onclick=()=>ndAdding(false);
+$('#nd-user').onchange=e=>{nordSetStatus({configured:true,accounts:ndItems,account_info:ndItems.find(x=>x.id===e.target.value)});ndQueueHealth();};
+let ndSubscriptionBusy=false;
+function ndSubscriptionPending(sub){
+  return !!(sub?.configured&&(!sub.last||(sub.next!=null&&sub.next<=Date.now()/1000)));
+}
+function ndHealthLabel(info){
+  const sub=info?.subscription,last=sub?.last;
+  if(!sub?.configured)return 'نیاز به توکن';
+  if(ndSubscriptionPending(sub))return 'در حال بررسی';
+  if(!last)return 'در انتظار بررسی';
+  if(Date.now()/1000-last.at>7200)return 'نیاز به بررسی مجدد';
+  return ({active:'اشتراک فعال',expired:'اشتراک منقضی',no_subscription:'بدون اشتراک VPN',token_invalid:'توکن نامعتبر',access_denied:'دسترسی محدود',unavailable:'بررسی ناموفق'})[last.state]||'نامشخص';
+}
+function ndDownloadOutput(out){
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(out,null,2)],{type:'application/json'}));
+  link.download=out.tag+'.json';document.body.append(link);link.click();link.remove();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+}
+function ndActiveOverview(){
+  const entries=ndConnections||[],count=entries.filter(x=>x.state==='active').length;
+  $('#nd-active-count').textContent=fa.format(count)+' سرویس فعال';
+  const list=$('#nd-active-list');list.replaceChildren();
+  if(!entries.length){list.textContent='اتصال دائمی ثبت نشده';return;}
+  for(const item of entries){
+    const row=document.createElement('div');row.className='nd-link-row';
+    const meta=document.createElement('div'),name=document.createElement('bdi'),info=document.createElement('small');
+    name.textContent=item.hostname;info.textContent=(ndItems.find(x=>x.id===item.account)?.name||'حساب')+' · '+item.protocol.toUpperCase()+' · '+item.port+' · '+(item.state==='active'?'سرویس فعال':'سرویس غیرفعال');
+    meta.append(name,info);
+    const actions=document.createElement('div');actions.className='nd-account-actions';
+    const download=document.createElement('button');download.type='button';download.className='button secondary compact';download.textContent='JSON';
+    download.onclick=async()=>{try{ndDownloadOutput(await api('nord.linkExport',{account:item.account,connection:item.id}));}catch(e){$('#nd-xray-error').textContent=nordMessage(e);}};
+    const del=document.createElement('button');del.type='button';del.className='button secondary compact';del.textContent='حذف';
+    del.onclick=async()=>{if(!await confirmAction('حذف اتصال',item.hostname+' · '+item.port,'حذف'))return;try{nordSetStatus(await api('nord.linkDelete',{account:item.account,connection:item.id,confirm:true}));}catch(e){$('#nd-xray-error').textContent=nordMessage(e);}};
+    actions.append(download,del);row.append(meta,actions);list.append(row);
+  }
+}
+function ndHeaderModel(info){
+  if(!info)return {label:'حساب نورد',state:'unknown',title:'مدیریت حساب‌ها'};
+  const sub=info.subscription,last=sub?.last,health=ndHealthLabel(info);
+  const state=ndSubscriptionPending(sub)||!last||Date.now()/1000-last.at>7200?'unknown':
+    last.state==='active'?'active':['expired','no_subscription','token_invalid'].includes(last.state)?'error':'warning';
+  const days=info.days==null?'نامشخص':info.days<0?'منقضی':fa.format(info.days)+' روز';
+  return {label:'حساب: '+info.name+' | تایم اشتراک: '+days,state,title:health+(info.expiry_stale?' · تاریخ آخرین استعلام موفق':'')};
+}
+function ndHeaderAccount(info){
+  const button=$('#nord-status'),model=ndHeaderModel(info);
+  button.textContent=model.label;
+  button.dataset.state=model.state;
+  button.title=model.title;
+  button.setAttribute('aria-label',model.label+' · '+model.title+' · مدیریت حساب‌ها');
+}
+function ndAccountHealth(info){
+  ndHeaderAccount(info);
+  const sub=info?.subscription,last=sub?.last, fresh=last&&Date.now()/1000-last.at<=7200;
+  const usage=$('#nd-account-usage');
+  usage.textContent='پنل: '+fa.format(info?.persistent_connections??0)+' / '+fa.format(info?.official_limit??10);
+  usage.title='کل اتصال‌های حساب نامشخص است؛ تحت مدیریت این پنل: '+(Number.isInteger(info?.persistent_connections)?fa.format(info.persistent_connections):'نامشخص');
+  ndActiveOverview();
+  const st=$('#nord-account-state');
+  st.className='status'+(fresh&&last.state==='active'?'':fresh&&['expired','no_subscription','token_invalid'].includes(last.state)?' warning':' paused');
+  $('span',st).textContent=ndHealthLabel(info);
+  const pending=ndSubscriptionPending(sub),retry=$('#nd-subscription-retry');
+  retry.hidden=!sub?.configured;
+  retry.disabled=ndSubscriptionBusy||pending;
+  retry.textContent=pending?'در حال بررسی…':'بررسی مجدد';
+  if(pending)st.className='status paused';
+
+  $('#nd-account-online').textContent=last?'آخرین بررسی: '+when(last.at):sub?.configured?'بررسی خودکار':'';
+  const expires=info?.expires,days=info?.days;
+  $('#nd-expiry-label').textContent=info?.expiry_stale?'آخرین انقضای تأییدشده:':info?.expiry_source==='manual'?'انقضای دستی:':'انقضا:';
+  $('#nd-expiry-caption').title=info?.expiry_source==='api'?'تاریخ دریافت‌شده از NordVPN':'';
+  $('#nord-account-days').textContent=days==null?(sub?.configured&&pending?'در انتظار انقضا':'تاریخ انقضا نامشخص'):days<0?'گذشته از موعد':days===0?'امروز موعد تمدید':fa.format(days)+' روز تا تمدید';
+  $('#nord-account-expiry').textContent=expires||'—';
+  $('#nd-expiry-caption').hidden=!expires;
+  const report=$('#nd-report');
+  report.textContent=last?.state==='access_denied'?'دسترسی به اطلاعات اشتراک محدود است.':last?.state==='unavailable'?'ارتباط با نورد ناموفق است.':last?.state==='token_invalid'?'توکن را در ویرایش حساب اصلاح کن.':'';
+  if(last?.state==='unavailable'){
+    const diagnostic=last.http_status?'HTTP '+last.http_status:({network_or_tls:'خطای شبکه/TLS',timeout:'پایان مهلت پاسخ',invalid_response:'پاسخ نامعتبر',internal_error:'خطای داخلی'})[last.diagnostic];
+    if(diagnostic)report.textContent='بررسی اشتراک: '+diagnostic;
+  }
+  if(pending)report.textContent='';
+  report.hidden=!report.textContent;
+  const alert=$('#nord-account-alert');alert.hidden=days==null||days>7;
+  alert.textContent=days<0?'تاریخ تمدید گذشته است.':days===0?'امروز موعد تمدید است.':days!=null?fa.format(days)+' روز تا موعد تمدید مانده است.':'';
+}
+function nordSetStatus(data) {
+  if(nordInfo?.id!==data.account_info?.id){$('.nd-check').hidden=true;$('#nd-monitor-details').open=false;$('#nord-test-error').textContent='';}
+  $('#nd-report').textContent='';
+  ndRenderXray(data.xray);
+  nordConfigured=!!data.configured;
+  nordInfo=data.account_info||null;
+  ndItems=data.accounts||[];if(Array.isArray(data.connections))ndConnections=data.connections;ndActiveOverview();
+  $('#nd-user').replaceChildren(...ndItems.map(x=>new Option(x.name+' · '+ndHealthLabel(x)+(x.days==null?'':x.days<0?' · موعد گذشته':' · '+fa.format(x.days)+' روز'),x.id)));
+  $('#nd-user').value=nordInfo?.id||'';
+  ndHeaderAccount(nordInfo);
+  $('#nord-account-error').textContent='';
+  ndAdding(false);
+  $('#nord-account-summary').hidden=!nordConfigured;
+  $('#nord-edit-info').hidden=!nordConfigured;
+  $('#nord-clear').hidden=!nordConfigured;
+  $('#nord-info-form').hidden=true;
+  if(nordConfigured){
+    const info=nordInfo||{},last=info.last_test;
+    $('#nord-account-name').textContent=info.name||'حساب ۱';
+    ndAccountHealth(info);
+
+  }
+  nordEnable();
+}
+$('#nd-subscription-retry').addEventListener('click',async()=>{
+  if(ndSubscriptionBusy||!nordInfo?.subscription?.configured)return;
+  const id=nordInfo.id,gen=nordGeneration;
+  ndSubscriptionBusy=true;ndAccountHealth(nordInfo);
+  try{
+    const data=await api('nord.subscriptionRetry',{account:id});
+    if(gen!==nordGeneration||nordInfo?.id!==id)return;
+    ndRenderXray(data.xray);
+    ndItems=data.accounts||ndItems;
+    if(Array.isArray(data.connections))ndConnections=data.connections;
+    nordInfo={...nordInfo,...data.account_info};
+    ndAccountHealth(nordInfo);
+  }catch(e){if(gen===nordGeneration)$('#nord-account-error').textContent=nordMessage(e);}
+  finally{ndSubscriptionBusy=false;if(gen===nordGeneration&&nordInfo?.id===id)ndAccountHealth(nordInfo);}
+});
+function ndEditExpiryVisibility(){
+  const form=$('#nord-info-form');
+  const manual=!nordInfo?.subscription?.configured&&!form.elements.access_token.value.trim();
+  $('#nd-edit-expiry').hidden=!manual;
+  form.elements.expires.disabled=!manual;
+}
+$('#nord-info-form').elements.access_token.addEventListener('input',ndEditExpiryVisibility);
+$('#nord-edit-info').addEventListener('click',()=>{
+  const form=$('#nord-info-form');
+  form.elements.name.value=nordInfo?.name||'حساب ۱';
+  form.elements.expires.value=nordInfo?.expires||'';
+  form.elements.access_token.value='';
+  ndEditExpiryVisibility();
+  $('#nord-info-error').textContent='';
+  $('#nord-account-summary').hidden=true;
+  form.hidden=false;nordEnable();
+});
+$('#nord-cancel-info').addEventListener('click',()=>{
+  $('#nord-info-form').hidden=true;$('#nord-account-summary').hidden=false;nordEnable();
+});
+$('#nord-info-form').addEventListener('submit',async e=>{
+  e.preventDefault();const form=e.currentTarget,button=$('button[type=submit]',form);button.disabled=true;
+  try{nordSetStatus(await api('nord.accountInfo',{account:nordInfo.id,name:form.elements.name.value.trim(),...(form.elements.expires.disabled?{}:{expires:form.elements.expires.value}),access_token:form.elements.access_token.value.trim()}));}
+  catch(err){$('#nord-info-error').textContent=nordMessage(err);}
+  finally{form.elements.access_token.value='';button.disabled=false;}
+});
+
+async function nordCountries(){
+  const generation=nordGeneration;
+  const list=await api('nord.countries',{});
+  if(generation!==nordGeneration)return;
+  nordCountryList=list; for(const id of nordPickedCountries)if(!list.some(c=>c.id===id))nordPickedCountries.delete(id); nordRankCountries(); nordCountryPickerRender();
+  nordRows=[];nordCities();
+  if(nordForm.elements.country.value)nordForm.elements.country.dispatchEvent(new Event('change'));
+}
+function ndFitDashboard(){
+  const page=$('#nord-page'),grid=$('.nd-dashboard-grid',page);
+  if(!grid||page.hidden||!grid.getClientRects().length)return;
+  const footer=$('footer'),bottom=footer?Math.ceil(footer.getBoundingClientRect().height):0;
+  grid.style.setProperty('--nd-grid-top',Math.max(0,Math.ceil(grid.getBoundingClientRect().top+window.scrollY))+'px');
+  grid.style.setProperty('--nd-footer-height',bottom+'px');
+}
+window.addEventListener('resize',ndFitDashboard,{passive:true});
+if(typeof ResizeObserver==='function'){
+  const observer=new ResizeObserver(ndFitDashboard);
+  for(const el of [$('.topbar'),$('.tabs'),$('#nord-page .page-heading'),$('#recovery-alert'),$('footer')])if(el)observer.observe(el);
+}
+async function nordInit(){
+  requestAnimationFrame(ndFitDashboard);
+  if(!csrf)return;
+  if(nordReady){if(!ndHealthVisited){ndHealthVisited=true;ndQueueHealth();}return;}
+  nordReady=true;ndHealthVisited=true;ndLoading=true;
+  const generation=nordGeneration;
+  try {
+    const data=await api('nord.status',{account:nordInfo?.id});
+    if(generation!==nordGeneration)return;
+    nordSetStatus(data);ndRestoreQuality();await nordCountries();nordQualityRender();nordCountryPicker(false);ndHealthPending=true;
+  } catch(e) { if(generation===nordGeneration){$('#nord-test-error').textContent=nordMessage(e);} }
+  finally{ndLoading=false;ndRunPendingHealth();}
+}
+function nordCities(){
+  const cities=[...new Set(nordRows.map(s=>s.city).filter(Boolean))].sort();
+  nordOptions(nordForm.elements.city,cities.map(x=>({value:x,label:x})),'همه شهرها');
+  nordForm.elements.city.disabled=!cities.length; nordServers();
+}
+function nordServers(){
+  const city=nordForm.elements.city.value;
+  const selected=nordForm.elements.server.value;
+  const list=nordRows.filter(s=>!city||s.city===city).sort((a,b)=>nordCompare(ndLiveQuality(a.id),ndLiveQuality(b.id))||a.load-b.load||a.id-b.id);
+  nordOptions(nordForm.elements.server,list.map(s=>({value:s.id,label:s.name+' · '+s.city+' · '+'شلوغی '+latin.format(s.load)+'%'+nordQualityLabel(ndLiveQuality(s.id))+(ndQualityScore(ndLiveQuality(s.id))!=null?' · کیفیت '+fa.format(ndQualityScore(ndLiveQuality(s.id))):ndPreviewScore(ndLiveQuality(s.id))!=null?' · کیفیت تقریبی '+fa.format(ndPreviewScore(ndLiveQuality(s.id))):'')})),'انتخاب سرور');
+  nordForm.elements.server.disabled=!list.length;
+  if(list.length)nordForm.elements.server.value=ndManualServer&&list.some(s=>String(s.id)===selected)?selected:String(list[0].id);
+  nordMeta();
+}
+function nordMeta(){
+  const row=nordRows.find(s=>String(s.id)===nordForm.elements.server.value);
+  $('#nord-server-meta').textContent=row?row.hostname+' · '+row.endpoint+' · شلوغی '+latin.format(row.load)+'%':'سرورها به ترتیب کمترین بار نمایش داده می‌شوند.';
+  ndShowCurrentQuality();nordEnable();
+}
+nordAuth.elements.mode.addEventListener('change',()=>{
+  const input=nordAuth.elements.value; input.value='';
+  $('#nd-token').hidden=nordAuth.elements.mode.value!=='token';
+  const manual=nordAuth.elements.mode.value==='key';
+  $('#nd-add-expiry').hidden=!manual;nordAuth.elements.expires.disabled=!manual;
+  $('#nord-secret-label').firstChild.textContent=nordAuth.elements.mode.value==='token'?'توکن دسترسی':'کلید خصوصی';
+});
+nordAuth.addEventListener('submit',async e=>{
+  e.preventDefault();const generation=nordGeneration;const button=$('button[type=submit]',nordAuth);
+  button.disabled=true;$('#nord-auth-error').textContent='';
+  const value=nordAuth.elements.value.value.trim();nordAuth.elements.value.value='';
+  try {const data=await api('nord.credentials',{name:nordAuth.elements.alias.value,...(nordAuth.elements.expires.disabled?{}:{expires:nordAuth.elements.expires.value}),mode:nordAuth.elements.mode.value,value});if(generation===nordGeneration){nordSetStatus(data);ndQueueHealth();}}
+  catch(error){if(generation===nordGeneration)$('#nord-auth-error').textContent=nordMessage(error);}
+  finally{button.disabled=false;}
+});
+$('#nord-clear').addEventListener('click',async()=>{
+  const account=nordInfo.id;
+  if(!await confirmAction('حذف حساب '+nordInfo.name,'کلید خصوصی ذخیره‌شده روی این سرور حذف شود؟','حذف حساب'))return;
+  try {nordSetStatus(await api('nord.clear',{account}));}catch(e){$('#nord-account-error').textContent=nordMessage(e);}
+});
+$('#nord-reload').addEventListener('click',async()=>{
+  try {await nordCountries();ndQueueHealth();}catch(e){$('#nord-test-error').textContent=nordMessage(e);}
+});
+nordForm.elements.country.addEventListener('change',async()=>{
+  const country=nordForm.elements.country.value,generation=nordGeneration;
+  ndScanCancel();$('.nd-check').hidden=true; nordRows=[];nordCities();$('#nord-test-error').textContent='';
+  if(!country)return;
+  try{const rows=await api('nord.servers',{country:Number(country)});if(generation===nordGeneration&&nordForm.elements.country.value===country){nordRows=rows;nordCities();if(!rows.length)$('#nord-test-error').textContent='سرور فعال پیدا نشد.';else ndStartScan(Number(country),rows,generation);}}
+  catch(e){if(generation===nordGeneration)$('#nord-test-error').textContent=nordMessage(e);}
+});
+nordForm.elements.city.addEventListener('change',()=>{ndManualServer=false;nordServers();});
+nordForm.elements.server.addEventListener('change',()=>{ndManualServer=true;nordMeta();});
+nordForm.addEventListener('submit',async e=>{
+  e.preventDefault();if(nordBusy||ndScanBusy||!nordConfigured||!nordAuth.hidden||!$('#nord-info-form').hidden)return;
+  const generation=nordGeneration;nordBusy=true;nordEnable();$('#nord-test-error').textContent='';
+  $('.nd-check').hidden=false;
+  $('#nord-result-title').textContent='نتیجه تست · '+$('#nd-route').textContent;
+  $('#nord-result-status').textContent='در حال تست اتصال…';
+  for(const id of ['server','ip','time','handshake'])$('#nord-result-'+id).textContent='—';
+  try {
+    const result=await api('nord.test',ndTarget());
+    if(generation!==nordGeneration)return;
+    $('#nord-result-status').textContent='اتصال موفق';
+    $('#nord-result-server').textContent=result.server;
+    $('#nord-result-ip').textContent=result.exit_ip;
+    $('#nord-result-time').textContent=latin.format(result.elapsed_ms)+' ms';
+    $('#nord-result-handshake').textContent=when(result.handshake);
+  }catch(error){if(generation===nordGeneration){$('#nord-result-status').textContent='تست ناموفق';$('#nord-test-error').textContent=nordMessage(error);}}
+  finally{nordBusy=false;if(generation===nordGeneration){try{nordSetStatus(await api('nord.status',{account:nordInfo?.id}));}catch(e){}}nordEnable();ndRunPendingHealth();}
+});
+function nordTuple(r) {
+  return r?.status==='ok'?[0,r.loss??101,r.p95??1e9,r.jitter??1e9,r.load??100]:r?[2,101,1e9,1e9,100]:[1,101,1e9,1e9,100];
+}
+function nordCompare(a,b){const x=nordTuple(a),y=nordTuple(b);for(let i=0;i<x.length;i++){if(x[i]!==y[i])return x[i]-y[i];}return 0;}
+function nordQualityLabel(r){if(!r)return '';if(r.status==='no_reply')return ' · بدون پاسخ';if(r.ping==null)return ' · نامشخص';return ' · '+latin.format(r.ping)+' ms · '+latin.format(r.loss)+'% افت';}
+function nordCountryRank(id){const q=nordCountryQuality.get(id);return q?(q.best||{status:q.status}):undefined;}
+function nordRankCountries(){
+  const select=nordForm.elements.country,selected=select.value;
+  const list=[...nordCountryList].sort((a,b)=>nordCompare(nordCountryRank(a.id),nordCountryRank(b.id))||a.name.localeCompare(b.name));
+  nordOptions(select,list.map(c=>({value:c.id,label:c.name+' ('+c.code+')'+nordQualityLabel(nordCountryRank(c.id))})),'انتخاب کشور');
+  if(list.some(x=>String(x.id)===selected))select.value=selected;
+}
+function ndSelectTestTab(tab){
+  ndTestTab=tab;
+  for(const name of ['quality','tunnel']){
+    $('#nd-tab-'+name).setAttribute('aria-pressed',String(name===tab));
+    $('#nd-'+name+'-view').hidden=name!==tab;
+  }
+  if(tab==='tunnel')nordCountryPicker(false);
+  nordQualityRender();
+}
+let ndHistorySeq=0;
+async function ndLoadHistory(country,sid){
+  const seq=++ndHistorySeq,box=$('#nd-history'),grid=$('#nd-history-grid'),status=$('#nd-history-state');
+  box.hidden=!sid;grid.replaceChildren();$('#nd-history-note').textContent='';
+  if(!sid)return;
+  status.textContent='در حال دریافت تاریخچه…';
+  try{
+    const data=await api('nord.qualityHistory',{country,server:sid,track:true});
+    if(seq!==ndHistorySeq)return;
+    for(const [key,label] of [['hour','۱ ساعت اخیر'],['day','۲۴ ساعت اخیر']]){
+      const r=data[key]||{},group=document.createElement('div'),heading=document.createElement('strong');
+      group.className='nd-history-window';heading.textContent=label;group.append(heading);
+      for(const [name,value] of [['پینگ میانگین',r.ping==null?'—':latin.format(r.ping)+' ms'],['امتیاز کیفیت',r.score==null?'—':fa.format(r.score)+' / ۱۰۰'],['افت بسته',r.loss==null?'—':latin.format(r.loss)+'%'],['نوسان',r.jitter==null?'—':latin.format(r.jitter)+' ms'],['تعداد نمونه',fa.format(r.samples||0)]]){
+        const row=document.createElement('div'),l=document.createElement('span'),v=document.createElement('bdi');row.className='nd-account-row';l.textContent=name;v.textContent=value;row.append(l,v);group.append(row);
+      }
+      grid.append(group);
+    }
+    $('#nd-history-note').textContent='ICMP';
+    status.textContent=data.day?.samples?'میانگین نمونه‌های موجود · پایش ۵ دقیقه‌ای تا ۲۴ ساعت':'هنوز داده کافی ثبت نشده است · پایش آغاز شد';
+  }catch(e){if(seq===ndHistorySeq)status.textContent=nordMessage(e);}
+}
+$('#nd-ping-detail').onclick=()=>{
+  const id=Number(nordForm.elements.server.value),country=Number(nordForm.elements.country.value),row=nordRows.find(s=>s.id===id);
+  if(!row)return;
+  ndOpenQualityDetail({id,country,label:row.hostname,r:ndLiveQuality(id),status:ndLiveQuality(id)?.status},'servers',true);
+};
+function ndOpenQualityDetail(item,mode,onlyDetail=false){
+  const r=item.r,ms=v=>v==null?'—':latin.format(v)+' ms';
+  const score=ndQualityScore(r);
+  $('#nd-detail-title').textContent=item.label;
+  const list=$('#nd-detail-metrics');list.replaceChildren();
+  const values=[['امتیاز',score==null?'—':fa.format(score)+' / ۱۰۰'],['پینگ',ms(r?.ping)],['P95',ms(r?.p95)],['نوسان',ms(r?.jitter)],['افت بسته',r?.loss==null?'—':latin.format(r.loss)+'%'],['شلوغی',r?.load==null?'—':latin.format(r.load)+'%'],['پاسخ',r?r.received+'/'+r.sent:'—'],['آخرین تست',r?.at?when(r.at):'—']];
+  if(item.summary)values.push(['نمونه‌ها',item.summary]);
+  for(const [label,value] of values){const row=document.createElement('div');row.className='nd-account-row';const l=document.createElement('span'),v=document.createElement('bdi');l.textContent=label;v.textContent=value;row.append(l,v);list.append(row);}
+  const dialog=$('#nd-quality-detail'),btn=$('#nd-detail-select');
+  btn.textContent=mode==='countries'?'انتخاب کشور':'انتخاب سرور';btn.disabled=nordQualityBusy;
+  btn.hidden=onlyDetail;
+  btn.onclick=()=>{
+    if(nordQualityBusy)return;
+    if(mode==='countries'){nordForm.elements.country.value=String(item.country);nordForm.elements.country.dispatchEvent(new Event('change'));}
+    else if(Number(nordForm.elements.country.value)===item.country){nordForm.elements.city.value='';nordServers();nordForm.elements.server.value=String(item.id);ndManualServer=true;nordMeta();}
+    dialog.close();
+  };
+  if(!dialog.open)dialog.showModal();
+  ndLoadHistory(item.country,mode==='countries'?r?.id:item.id);
+}
+function nordQualityRender(){
+  const body=$('#nord-quality-rows'),mode=nordQualityMode;
+  let rows=[];
+  if(mode==='countries'){
+    rows=[...nordCountryQuality.entries()].map(([id,q])=>{const c=nordCountryList.find(c=>c.id===id);return {id,country:id,label:c?nordCountryName(c):String(id),r:q.best,summary:q.reachable+'/'+q.sampled+' سرور',status:q.status};}).sort((a,b)=>nordCompare(a.r||{status:a.status},b.r||{status:b.status})||a.label.localeCompare(b.label));
+  }else{
+    const country=Number(nordForm.elements.country.value);
+    rows=nordRows.filter(s=>nordServerQuality.has(s.id)).map(s=>({id:s.id,country,label:s.hostname,r:nordServerQuality.get(s.id),summary:'',status:nordServerQuality.get(s.id).status})).sort((a,b)=>nordCompare(a.r,b.r));
+  }
+  $('#nd-results').hidden=ndTestTab!=='quality'||!rows.length;
+  $('#nd-result-count').textContent=fa.format(rows.length)+' نتیجه';
+  body.replaceChildren();
+  const fragment=document.createDocumentFragment();
+  for(const item of rows){
+    const r=item.r,score=ndQualityScore(r),btn=document.createElement('button');
+    btn.type='button';btn.className='nd-result-row';btn.dataset.state=item.status==='ok'?(r?.loss===0?'ok':'loss'):item.status==='no_reply'?'down':'unknown';
+    for(const [i,value] of [item.label,r?.ping==null?'—':latin.format(r.ping)+' ms',score==null?'—':fa.format(score)].entries()){
+      const el=document.createElement('bdi');el.textContent=value;el.className=i===0?'nd-result-name':'nd-result-number';btn.append(el);
+    }
+    btn.onclick=()=>ndOpenQualityDetail(item,mode);fragment.append(btn);
+  }
+  body.append(fragment);
+}
+$('#nd-detail-close').onclick=()=>$('#nd-quality-detail').close();
+$('#nd-tab-quality').onclick=()=>ndSelectTestTab('quality');
+$('#nd-tab-tunnel').onclick=()=>ndSelectTestTab('tunnel');
+$('#nd-test-scope').onchange=()=>{nordCountryPicker(false);nordQualityControls();};
+$('#nd-test-start').onclick=()=>{
+  const scope=$('#nd-test-scope').value;
+  if(scope==='countries'){nordCountryPicker(true);$('#nord-country-search').focus();}
+  else nordQualityRun('servers',scope==='all');
+};
+function nordCountryName(c){
+  try{return nordCountryNames.of(c.code)||c.name;}catch(e){return c.name;}
+}
+function nordCountryPicker(open){
+  $('#nord-country-picker').hidden=!open;
+  $('#nord-open-countries').setAttribute('aria-expanded',String(open));
+  if(open){nordCountryPickerRender();if(document.activeElement===$('#nord-open-countries'))$('#nord-country-search').focus();}
+}
+function nordPickedControls(){
+  const all=$('#nord-select-all-countries'),count=nordPickedCountries.size;
+  const use=$('#nd-use'),one=nordCountryList.find(c=>nordPickedCountries.has(c.id));
+  use.hidden=count!==1||!one;use.disabled=nordQualityBusy;
+  if(count===1&&one)use.textContent='استفاده از '+nordCountryName(one);
+  all.checked=!!nordCountryList.length&&count===nordCountryList.length;
+  all.indeterminate=count>0&&count<nordCountryList.length;
+  all.disabled=nordQualityBusy||!nordCountryList.length;
+  $('#nord-test-picked').disabled=nordQualityBusy||ndScanBusy||!count;
+  $('#nord-picked-count').textContent=fa.format(count)+' از '+fa.format(nordCountryList.length)+' کشور انتخاب شده';
+  $('#nord-test-picked').textContent=count?'تست '+fa.format(count)+' کشور':'تست کشورهای انتخابی';
+}
+function nordCountryPickerRender(){
+  const body=$('#nord-country-choices'),search=$('#nord-country-search').value.trim().toLocaleLowerCase();
+  const list=nordCountryList.filter(c=>[c.name,c.code,nordCountryName(c)].some(x=>x.toLocaleLowerCase().includes(search)))
+    .sort((a,b)=>(nordQualityBusy?0:nordCompare(nordCountryRank(a.id),nordCountryRank(b.id)))||nordCountryName(a).localeCompare(nordCountryName(b),'fa'));
+  const fragment=document.createDocumentFragment();
+  for(const c of list){
+    const q=nordCountryQuality.get(c.id),r=q?.best,name=nordCountryName(c);
+    const button=document.createElement('button');
+    button.type='button';button.className='nd-tile';button.disabled=nordQualityBusy;
+    button.dataset.state=!q?'idle':q.status==='ok'?(r?.loss===0?'ok':'loss'):q.status==='no_reply'?'down':'unknown';
+    const note=!q?'تست نشده':q.status==='ok'?(r?.loss===0?'بدون افت':fa.format(r.loss)+'٪ افت'):q.status==='no_reply'?'بی‌پاسخ':q.status==='no_servers'?'بدون سرور':'خطای تست';
+    button.title=name+' · '+note+(q?' · '+fa.format(q.reachable??0)+' از '+fa.format(q.sampled??0)+' سرور':'');
+    button.setAttribute('aria-label',button.title+(r?.ping!=null?' · '+fa.format(r.ping)+' میلی‌ثانیه':''));
+    button.setAttribute('aria-pressed',String(nordPickedCountries.has(c.id)));
+    const label=document.createElement('span');label.textContent=name;button.append(label);
+    const metric=document.createElement('small'),score=ndQualityScore(r);
+    metric.className='nd-tile-metric';
+    metric.textContent=r?.ping!=null?latin.format(r.ping)+' ms':'— ms';
+    const rating=document.createElement('small');rating.className='nd-tile-rating';
+    rating.textContent=score==null?'کیفیت: —':'کیفیت: '+fa.format(score)+' / ۱۰۰';
+    if(q&&q.status!=='ok')rating.textContent=note;
+    button.append(metric,rating);
+    button.title+=' · '+rating.textContent+(r?.at?' · '+when(r.at):'');
+    button.setAttribute('aria-label',button.title);
+
+    button.onclick=()=>{
+      if(nordPickedCountries.has(c.id))nordPickedCountries.delete(c.id);else nordPickedCountries.add(c.id);
+      button.setAttribute('aria-pressed',String(nordPickedCountries.has(c.id)));nordPickedControls();
+    };
+    fragment.append(button);
+  }
+  if(!list.length)fragment.append(nordCountryList.length?'کشوری پیدا نشد':'در حال دریافت فهرست…');
+  body.replaceChildren(fragment);nordPickedControls();
+}
+$('#nord-open-countries').addEventListener('click',()=>nordCountryPicker($('#nord-country-picker').hidden));
+$('#nord-close-countries').addEventListener('click',()=>{nordCountryPicker(false);$('#nord-open-countries').focus();});
+$('#nord-country-search').addEventListener('input',nordCountryPickerRender);
+$('#nord-select-all-countries').addEventListener('change',e=>{nordPickedCountries.clear();if(e.currentTarget.checked)for(const c of nordCountryList)nordPickedCountries.add(c.id);nordCountryPickerRender();});
+$('#nord-test-picked').addEventListener('click',()=>nordQualityRun('countries',[...nordPickedCountries]));
+function nordQualityControls(){
+  const country=!!nordForm.elements.country.value,server=!!nordForm.elements.server.value;
+  $('#nord-open-countries').disabled=!nordCountryList.length;
+  nordPickedControls();
+  $('#nord-all-servers').disabled=nordQualityBusy||ndScanBusy||!nordRows.length;
+  $('#nord-one-server').disabled=nordQualityBusy||ndScanBusy||!server;
+  nordForm.elements.country.disabled=nordQualityBusy;
+  $('#nord-reload').disabled=nordQualityBusy||ndScanBusy;
+  $('#nord-stop-quality').hidden=!nordQualityBusy;
+  $('#nord-stop-quality').disabled=nordQualityStop;
+  const scope=$('#nd-test-scope').value;
+  $('#nd-test-scope').disabled=nordQualityBusy;
+  $('#nd-test-start').disabled=nordQualityBusy||ndScanBusy||(scope==='countries'?!nordCountryList.length:scope==='all'?!nordRows.length:!server);
+  $('#nd-test-start').textContent=scope==='countries'?'انتخاب کشورها':'شروع تست';
+
+}
+async function nordQualityRun(mode,all){
+  if(nordQualityBusy||ndScanBusy)return;
+  const generation=nordGeneration,country=Number(nordForm.elements.country.value);
+  const ids=mode==='countries'?(Array.isArray(all)?all.filter(id=>nordCountryList.some(c=>c.id===id)):[country]):(all?nordRows.map(s=>s.id):[Number(nordForm.elements.server.value)]);
+  if(!ids.length||ids.some(x=>!x))return;
+  nordQualityBusy=true;nordQualityStop=false;nordQualityMode=mode;
+  const progress=$('#nord-quality-progress'),status=$('#nord-quality-status');
+  progress.hidden=false;progress.max=ids.length;progress.value=0;
+  nordQualityControls();nordQualityRender();nordCountryPickerRender();
+  const size=mode==='countries'?2:6;
+  let done=0,failed=0;
+  try{
+    for(let i=0;i<ids.length;i+=size){
+      if(nordQualityStop||generation!==nordGeneration)break;
+      const batch=ids.slice(i,i+size);
+      status.textContent='در حال تست '+latin.format(done)+' از '+latin.format(ids.length);
+      try{
+        const out=await api(mode==='countries'?'nord.probeCountries':'nord.probeServers',mode==='countries'?{ids:batch}:{country,ids:batch});
+        if(generation!==nordGeneration)break;
+        for(const row of out){
+          if(mode==='countries'){nordCountryQuality.set(row.country,row);for(const q of row.measurements||[])nordServerQuality.set(q.id,q);}
+          else nordServerQuality.set(row.id,row);
+        }
+      }catch(e){if(e.status===401)throw e;failed+=batch.length;}
+      done+=batch.length;progress.value=done;
+      ndSaveQuality();nordRankCountries();nordServers();nordQualityRender();nordCountryPickerRender();
+      await new Promise(resolve=>setTimeout(resolve,150));
+    }
+    if(generation===nordGeneration)status.textContent=(nordQualityStop?'متوقف شد':'تست تمام شد')+' · '+latin.format(done)+' از '+latin.format(ids.length)+(failed?' · خطای درخواست: '+latin.format(failed):'');
+  }catch(e){if(generation===nordGeneration)status.textContent=nordMessage(e);}
+  finally{nordQualityBusy=false;nordQualityControls();nordCountryPickerRender();ndRunPendingHealth();}
+}
+$('#nord-all-servers').addEventListener('click',()=>nordQualityRun('servers',true));
+$('#nord-one-server').addEventListener('click',()=>nordQualityRun('servers',false));
+$('#nord-stop-quality').addEventListener('click',()=>{nordQualityStop=true;nordQualityControls();$('#nord-quality-status').textContent='توقف پس از پایان دسته فعلی…';});
+nordForm.elements.country.addEventListener('change',()=>{nordQualityControls();nordQualityRender();});
+nordForm.elements.server.addEventListener('change',nordQualityControls);
+const nordOldMeta=nordMeta;
+nordMeta=function(){nordOldMeta();nordQualityControls();if(nordQualityMode==='servers')nordQualityRender();};
+$('#nd-scan-stop').onclick=()=>{ndScanToken++;ndScanBusy=false;$('#nd-scan-status').textContent='متوقف شد · '+fa.format(ndQuickQuality.size)+' نتیجه';$('#nd-scan-stop').hidden=true;$('#nd-scan-retry').hidden=false;nordServers();};
+$('#nd-scan-retry').onclick=()=>{if(!ndScanBusy&&!nordQualityBusy&&nordRows.length)ndStartScan(Number(nordForm.elements.country.value),nordRows,nordGeneration);};
+$('#nd-policy-manual').onclick=()=>ndSetPolicy('manual');
+$('#nd-policy-stable').onclick=()=>ndSetPolicy('stable');
+$('#nd-policy-adopt').onclick=()=>{
+  const p=nordInfo?.policy,c=p?.candidate;
+  if(!c||p.country!==Number(nordForm.elements.country.value)||ndScanBusy||nordBusy)return;
+  nordForm.elements.city.value='';ndManualServer=false;nordServers();
+  nordForm.elements.server.value=String(c.server);ndManualServer=true;nordMeta();$('#nd-manual').open=true;
+};
+$('#nd-monitor-on').onclick=()=>ndConfigureMonitor(true);
+$('#nd-monitor-off').onclick=()=>ndConfigureMonitor(false);
+setInterval(ndRefreshMonitor,20000);
+nordQualityControls();
 window.addEventListener('hashchange',navigate);navigate();refresh();
 let chartResizeFrame;
 window.addEventListener('resize',()=>{cancelAnimationFrame(chartResizeFrame);chartResizeFrame=requestAnimationFrame(()=>{if(state&&connectionPages.includes(page))renderChart();});});
@@ -956,3 +1719,46 @@ async function refreshLive(){
 }
 setInterval(refreshLive,1000);
 const saved=sessionStorage.getItem('gremgr_job');if(saved){activeJob=saved;setTimeout(()=>pollJob(saved),1000);}
+
+$('#nd-link-new').onclick=()=>{
+  const target=ndTarget();if(!ndXray?.installed||!target.account||!target.server)return;
+  const form=$('#nd-link-form');form.reset();$('#nd-link-error').textContent='';
+  $('#nd-link-target').textContent=$('#nd-route').textContent;
+  $('#nd-link-dialog').showModal();form.elements.domain.focus();
+};
+$('#nd-link-cancel').onclick=()=>$('#nd-link-dialog').close();
+$('#nd-link-form').onsubmit=async e=>{
+  e.preventDefault();if(ndLinkBusy)return;
+  const form=e.currentTarget,target=ndTarget(),gen=nordGeneration;
+  ndLinkBusy=true;const btn=$('button[type=submit]',form);btn.disabled=true;$('#nd-link-cancel').disabled=true;
+  $('#nd-link-error').textContent='';nordEnable();
+  try{
+    const out=await api('nord.linkCreate',{...target,domain:form.elements.domain.value.trim(),port:Number(form.elements.port.value),protocol:form.elements.protocol.value,confirm:form.elements.confirm.checked});
+    if(gen!==nordGeneration)return;
+    ndDownloadOutput(out);$('#nd-link-dialog').close();
+    nordSetStatus(await api('nord.status',{account:target.account}));
+  }catch(e){$('#nd-link-error').textContent=nordMessage(e);}
+  finally{ndLinkBusy=false;btn.disabled=false;$('#nd-link-cancel').disabled=false;nordEnable();}
+};
+$('#nd-export').onclick=async()=>{
+  const target=ndTarget(),generation=nordGeneration;
+  if(!await confirmAction('دانلود خروجی مرزبان',$('#nd-route').textContent+' — این فایل شامل کلید خصوصی حساب است. فقط روی دستگاه امن ذخیره کن.','دانلود JSON',false))return;
+  if(generation!==nordGeneration)return;
+  $('#nord-test-error').textContent='';
+  try{
+    const out=await api('nord.export',{...target,confirm:true});
+    if(generation!==nordGeneration)return;
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(new Blob([JSON.stringify(out,null,2)],{type:'application/json'}));
+    link.download=out.tag+'.json';document.body.append(link);link.click();link.remove();
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  }catch(e){$('#nord-test-error').textContent=nordMessage(e);}
+};
+
+
+$('#nd-use').onclick=()=>{
+  if(nordPickedCountries.size!==1||nordQualityBusy)return;
+  nordForm.elements.country.value=String([...nordPickedCountries][0]);
+  nordForm.elements.country.dispatchEvent(new Event('change'));
+  nordCountryPicker(false);nordForm.elements.country.focus();
+};
