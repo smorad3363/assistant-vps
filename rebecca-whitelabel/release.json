@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "v1.13.1",
+  "version": "v1.14.0",
   "revision": 3,
-  "published_at": "2026-12-23T20:58:23Z",
+  "published_at": "2026-12-25T19:48:06Z",
   "asset": "rebecca-linux-amd64.tar.gz",
-  "sha256": "4b06bd6b9488bab08c02b60fa38c215c849df7c352f29b262bb36fd8f6e3c966"
+  "sha256": "c7395d0e26dd15900301c3abdc1e336e00df9a8c154ca7077e564dfe0947214a"
 }
